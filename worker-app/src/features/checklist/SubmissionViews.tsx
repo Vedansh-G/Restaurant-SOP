@@ -2,12 +2,13 @@ import { ChevronDown, CloudOff, ImageOff } from 'lucide-react';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import type { Outlet, Submission, TaskStatus } from '../../types/domain';
 import { formatDateTime, formatTime } from '../../utils/date';
+import { useSync } from '../sync/SyncContext';
 import { SubmissionMeta } from './SubmissionMeta';
 
 const STATUS_HINT: Partial<Record<TaskStatus, string>> = {
-  PHOTO_CAPTURED: 'Saved on your phone. Uploading now…',
-  WAITING_FOR_SYNC: 'Saved on your phone. It will upload by itself when internet is back.',
-  PENDING_REVIEW: 'Sent. Your supervisor will check it soon.',
+  PHOTO_CAPTURED: 'Saved on this device. The demo uploader is processing it; nothing is sent to a server.',
+  WAITING_FOR_SYNC: 'Saved on this device. The demo uploader will retry when internet is back; nothing is sent to a server.',
+  PENDING_REVIEW: 'Mock upload complete only. This submission was not sent to a real server or Supervisor.',
   APPROVED: 'Approved by your supervisor. Nothing more to do.',
 };
 
@@ -37,6 +38,8 @@ export function CurrentSubmission({
   status: TaskStatus;
   outlet: Outlet;
 }) {
+  const { isOnline, syncError } = useSync();
+
   return (
     <div className="rounded-lg border border-line p-3">
       <p className="mb-2 text-sm font-semibold uppercase tracking-wide text-ink-muted">Your submission</p>
@@ -53,7 +56,12 @@ export function CurrentSubmission({
       </div>
       {status === 'WAITING_FOR_SYNC' && (
         <p className="mt-3 flex items-center gap-2 rounded-md bg-warning-soft px-3 py-2 text-sm text-warning">
-          <CloudOff className="h-4 w-4 shrink-0" /> No internet. Don’t worry — your photo is safe.
+          <CloudOff className="h-4 w-4 shrink-0" />
+          {!isOnline
+            ? 'No internet. Your submission is saved on this device and will be retried when internet returns.'
+            : syncError
+              ? `Mock upload failed: ${syncError}. Your submission is saved and will be retried automatically.`
+              : 'Waiting for the next automatic mock retry. Nothing has been sent to a server.'}
         </p>
       )}
       <div className="mt-2">
@@ -77,7 +85,7 @@ export function PreviousAttempts({ submissions }: { submissions: Submission[] })
             <Thumb uri={s.photoUri} faded />
             <div className="min-w-0 text-sm">
               <p className="font-medium text-ink-soft">
-                Attempt {s.attempt} · {s.review.status === 'REJECTED' ? 'Rejected' : s.review.status === 'APPROVED' ? 'Approved' : 'Sent'}
+                Attempt {s.attempt} · {s.review.status === 'REJECTED' ? 'Rejected' : s.review.status === 'APPROVED' ? 'Approved' : 'Mock upload only'}
               </p>
               <p className="text-ink-muted">{formatDateTime(s.capturedAt)}</p>
               {s.review.reason && <p className="mt-1 text-ink-soft">“{s.review.reason}”</p>}

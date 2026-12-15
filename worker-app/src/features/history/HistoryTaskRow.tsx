@@ -16,7 +16,7 @@ export function HistoryTaskRow({ row, showReason = false }: { row: TaskRow; show
         <p className="text-base font-semibold leading-snug">{task.title}</p>
         <p className="text-sm text-ink-muted">
           {TYPE_LABEL[checklist.type]}
-          {latest && ` · Sent ${formatDateTime(latest.capturedAt)}`}
+          {latest && ` · Captured ${formatDateTime(latest.capturedAt)}`}
           {task.submissions.length > 1 && ` · ${task.submissions.length} attempts`}
         </p>
         <div className="mt-1.5">

@@ -1,6 +1,7 @@
 import { Camera, ChevronDown, CircleCheck, Clock, TriangleAlert } from 'lucide-react';
 import { useState } from 'react';
 import { createPortal } from 'react-dom';
+import { Link } from 'react-router';
 import { Button } from '../../components/ui/Button';
 import { StatusBadge } from '../../components/ui/StatusBadge';
 import type { ChecklistTask, Outlet } from '../../types/domain';
@@ -14,11 +15,13 @@ interface Props {
   task: ChecklistTask;
   index: number;
   outlet: Outlet;
+  defaultOpen?: boolean;
+  linkToTaskDetails?: boolean;
 }
 
-export function TaskItem({ task, index, outlet }: Props) {
+export function TaskItem({ task, index, outlet, defaultOpen = false, linkToTaskDetails = false }: Props) {
   const { submitPhoto, markDone } = useChecklists();
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [marking, setMarking] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -86,11 +89,15 @@ export function TaskItem({ task, index, outlet }: Props) {
 
           <div>
             <p className="mb-2 text-sm font-semibold uppercase tracking-wide text-ink-muted">How to do it</p>
-            <ol className="list-decimal space-y-1.5 pl-5 text-base text-ink">
-              {task.instructions.map((step) => (
-                <li key={step}>{step}</li>
-              ))}
-            </ol>
+            {task.instructions.length > 0 ? (
+              <ol className="list-decimal space-y-1.5 pl-5 text-base text-ink">
+                {task.instructions.map((step) => (
+                  <li key={step}>{step}</li>
+                ))}
+              </ol>
+            ) : (
+              <p className="text-base text-ink-soft">No additional steps provided.</p>
+            )}
           </div>
 
           <div className="flex flex-wrap gap-x-5 gap-y-2 text-sm">
@@ -122,6 +129,11 @@ export function TaskItem({ task, index, outlet }: Props) {
           )}
 
           {previous.length > 0 && <PreviousAttempts submissions={previous} />}
+          {linkToTaskDetails && (
+            <Link to={`/tasks/${encodeURIComponent(task.id)}`} className="inline-flex min-h-10 items-center font-semibold text-primary">
+              Open dedicated task page
+            </Link>
+          )}
         </div>
       )}
 

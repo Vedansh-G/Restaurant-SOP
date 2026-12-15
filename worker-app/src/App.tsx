@@ -7,7 +7,9 @@ import { SyncProvider } from './features/sync/SyncContext';
 import { DashboardPage } from './pages/DashboardPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { LoginPage } from './pages/LoginPage';
-import { PlaceholderPage } from './pages/PlaceholderPage';
+import { ProfilePage } from './pages/ProfilePage';
+import { TaskDetailsPage } from './pages/TaskDetailsPage';
+import { TasksPage } from './pages/TasksPage';
 
 /** Everything behind login shares one checklist + sync state and the bottom navigation. */
 function SignedInLayout() {
@@ -34,9 +36,10 @@ export function App() {
           {/* Layout route: providers stay mounted while moving between signed-in screens. */}
           <Route element={<SignedInLayout />}>
             <Route path="/" element={<DashboardPage />} />
-            <Route path="/tasks" element={<PlaceholderPage title="My Tasks" />} />
+            <Route path="/tasks" element={<TasksPage />} />
+            <Route path="/tasks/:taskId" element={<TaskDetailsPage />} />
             <Route path="/submissions" element={<HistoryPage />} />
-            <Route path="/profile" element={<PlaceholderPage title="Profile" />} />
+            <Route path="/profile" element={<ProfilePage />} />
             {/* Old link from v1. */}
             <Route path="/history" element={<Navigate to="/submissions" replace />} />
           </Route>

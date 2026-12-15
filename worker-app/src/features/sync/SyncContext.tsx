@@ -7,9 +7,10 @@ import { createSyncEngine } from './syncEngine';
 
 interface SyncValue {
   isOnline: boolean;
-  /** Submissions saved on the phone but not yet on the server. */
+  /** Submissions saved locally that the mock sync process has not completed. */
   pendingCount: number;
   isSyncing: boolean;
+  syncError: string | null;
   simulatedOffline: boolean;
   setSimulatedOffline(value: boolean): void;
   syncNow(): void;
@@ -17,18 +18,29 @@ interface SyncValue {
 
 const SyncContext = createContext<SyncValue | null>(null);
 
-const engine = createSyncEngine({
-  isOnline: connectivity.isOnline,
-  subscribeConnectivity: connectivity.subscribe,
-  listUnsynced: checklistService.unsynced,
-  update: checklistService.updateSubmission,
-  upload: uploadService.upload,
-});
-
 export function SyncProvider({ children }: { children: ReactNode }) {
   const { checklists, ready } = useChecklists();
   const [isOnline, setIsOnline] = useState(connectivity.isOnline());
   const [simulatedOffline, setSim] = useState(connectivity.isSimulatedOffline());
+  const [syncError, setSyncError] = useState<string | null>(null);
+
+  const engine = useMemo(
+    () =>
+      createSyncEngine({
+        isOnline: connectivity.isOnline,
+        subscribeConnectivity: connectivity.subscribe,
+        listUnsynced: checklistService.unsynced,
+        update: checklistService.updateSubmission,
+        upload: uploadService.upload,
+        onUploadError(error) {
+          setSyncError(error instanceof Error ? error.message : 'Unexpected mock upload error');
+        },
+        onUploadSuccess() {
+          if (checklistService.unsynced().length === 0) setSyncError(null);
+        },
+      }),
+    [],
+  );
 
   useEffect(() => connectivity.subscribe(setIsOnline), []);
 
@@ -38,7 +50,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     return () => engine.stop();
   }, [ready]);
 
-  // Any newly captured (LOCAL) submission triggers an upload attempt.
+  // Any newly captured (LOCAL) submission triggers a mock upload attempt.
   const unsynced = useMemo(
     () => checklists.flatMap((c) => c.tasks.flatMap((t) => t.submissions.filter((s) => s.syncState !== 'SYNCED'))),
     [checklists],
@@ -52,6 +64,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
     isOnline,
     pendingCount: unsynced.length,
     isSyncing: unsynced.some((s) => s.syncState === 'UPLOADING'),
+    syncError,
     simulatedOffline,
     setSimulatedOffline(v) {
       setSim(v);

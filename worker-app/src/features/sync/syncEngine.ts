@@ -11,7 +11,9 @@ export interface SyncDeps {
   subscribeConnectivity(listener: (online: boolean) => void): () => void;
   listUnsynced(): Submission[];
   update(submissionId: string, patch: Partial<Submission>): Promise<void>;
-  upload(submission: Submission): Promise<{ uploadedAt: string }>;
+  upload(submission: Submission): Promise<{ uploadedAt: string; simulated: boolean }>;
+  onUploadError?(error: unknown): void;
+  onUploadSuccess?(result: { uploadedAt: string; simulated: boolean }): void;
 }
 
 export interface SyncEngine {
@@ -52,11 +54,14 @@ export function createSyncEngine(deps: SyncDeps): SyncEngine {
         }
         await deps.update(sub.id, { syncState: 'UPLOADING' });
         try {
-          const { uploadedAt } = await deps.upload(sub);
+          const result = await deps.upload(sub);
+          const { uploadedAt } = result;
           await deps.update(sub.id, { syncState: 'SYNCED', uploadedAt, review: { status: 'PENDING' } });
-        } catch {
+          deps.onUploadSuccess?.(result);
+        } catch (error) {
           hadFailure = true;
           await deps.update(sub.id, { syncState: 'QUEUED' });
+          deps.onUploadError?.(error);
         }
       }
       failures = hadFailure ? failures + 1 : 0;

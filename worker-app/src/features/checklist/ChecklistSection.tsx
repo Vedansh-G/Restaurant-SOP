@@ -14,9 +14,17 @@ interface Props {
   checklist: DailyChecklist;
   outlet: Outlet;
   defaultOpen?: boolean;
+  defaultTasksOpen?: boolean;
+  linkToTaskDetails?: boolean;
 }
 
-export function ChecklistSection({ checklist, outlet, defaultOpen = false }: Props) {
+export function ChecklistSection({
+  checklist,
+  outlet,
+  defaultOpen = false,
+  defaultTasksOpen = false,
+  linkToTaskDetails = false,
+}: Props) {
   const [open, setOpen] = useState(defaultOpen);
   const meta = META[checklist.type];
   const Icon = meta.icon;
@@ -54,7 +62,14 @@ export function ChecklistSection({ checklist, outlet, defaultOpen = false }: Pro
       {open && (
         <ul className="space-y-3 border-t border-line bg-canvas/60 p-3">
           {checklist.tasks.map((task, i) => (
-            <TaskItem key={task.id} task={task} index={i} outlet={outlet} />
+            <TaskItem
+              key={task.id}
+              task={task}
+              index={i}
+              outlet={outlet}
+              defaultOpen={defaultTasksOpen}
+              linkToTaskDetails={linkToTaskDetails}
+            />
           ))}
         </ul>
       )}

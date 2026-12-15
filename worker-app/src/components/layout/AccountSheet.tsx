@@ -11,7 +11,7 @@ const SHIFT_LABEL = { MORNING: 'Morning shift', EVENING: 'Evening shift', FULL_D
 export function AccountSheet({ onClose }: { onClose(): void }) {
   const { worker, outlet } = useSession();
   const { logout } = useAuth();
-  const { isOnline, pendingCount, syncNow, simulatedOffline, setSimulatedOffline } = useSync();
+  const { isOnline, pendingCount, isSyncing, syncNow, simulatedOffline, setSimulatedOffline, syncError } = useSync();
   const [confirmLogout, setConfirmLogout] = useState(false);
   const navigate = useNavigate();
 
@@ -50,10 +50,22 @@ export function AccountSheet({ onClose }: { onClose(): void }) {
             fullWidth
             icon={<RefreshCw className="h-5 w-5" />}
             onClick={syncNow}
-            disabled={!isOnline || pendingCount === 0}
+            disabled={!isOnline || pendingCount === 0 || isSyncing}
           >
-            {pendingCount === 0 ? 'Everything is uploaded' : isOnline ? `Upload ${pendingCount} now` : `${pendingCount} waiting for internet`}
+            {isSyncing
+              ? 'Mock upload in progress…'
+              : pendingCount === 0
+                ? 'No demo uploads waiting'
+                : isOnline
+                  ? `Retry mock upload (${pendingCount})`
+                  : `${pendingCount} queued until online`}
           </Button>
+          <p className="text-center text-xs text-ink-muted">Demo only — no submission is sent to a server.</p>
+          {syncError && (
+            <p className="rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger" role="alert">
+              Last mock upload failed: {syncError}. Your saved submission will be retried automatically.
+            </p>
+          )}
 
           <label className="flex min-h-12 cursor-pointer items-center justify-between gap-3 rounded-xl border border-dashed border-line px-4 py-2">
             <span className="flex items-center gap-2 text-base">
@@ -75,8 +87,8 @@ export function AccountSheet({ onClose }: { onClose(): void }) {
             <div className="rounded-xl bg-danger-soft p-3">
               <p className="text-base text-ink">
                 {pendingCount > 0
-                  ? `${pendingCount} photo${pendingCount > 1 ? 's are' : ' is'} not uploaded yet. They stay saved on this phone and upload after you log in again.`
-                  : 'Log out of this phone?'}
+                  ? `${pendingCount} submission${pendingCount > 1 ? 's are' : ' is'} still queued on this device. They remain saved after logout; demo sync does not send them to a server.`
+                  : 'Log out of this device?'}
               </p>
               <div className="mt-3 grid grid-cols-2 gap-2">
                 <Button variant="secondary" onClick={() => setConfirmLogout(false)}>

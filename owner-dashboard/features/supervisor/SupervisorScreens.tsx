@@ -332,7 +332,7 @@ export function SupervisorPerformanceScreen() {
 // ---------- workers (read-only) ----------
 
 export function SupervisorWorkersScreen() {
-  const { range } = useReportRange();
+  const { range, withRange } = useReportRange();
   const q = useOrgQuery((actor) => listWorkers(actor, range), [range.from, range.to]);
   const [outlet, setOutlet] = useState('ALL');
   const [search, setSearch] = useState('');
@@ -355,7 +355,7 @@ export function SupervisorWorkersScreen() {
               </div>
             }
           >
-            <WorkerTable rows={rows} showOutlet />
+            <WorkerTable rows={rows} showOutlet hrefFor={(id) => withRange(`/supervisor/workers/${id}`)} />
           </Panel>
         )}
       </QueryView>

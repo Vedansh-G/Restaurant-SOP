@@ -3,6 +3,7 @@ import { sleep } from '../utils/id';
 
 export interface UploadResult {
   uploadedAt: string;
+  simulated: boolean;
 }
 
 /**
@@ -14,6 +15,6 @@ export const uploadService = {
     void submission;
     await sleep(800 + Math.random() * 800);
     if (Math.random() < 0.05) throw new Error('Upload failed (simulated network error)');
-    return { uploadedAt: new Date().toISOString() };
+    return { uploadedAt: new Date().toISOString(), simulated: true };
   },
 };

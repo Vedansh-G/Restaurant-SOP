@@ -7,34 +7,48 @@ import { useSync } from '../../features/sync/SyncContext';
 import { AccountSheet } from './AccountSheet';
 
 export function ConnectivityPill() {
-  const { isOnline, pendingCount, isSyncing } = useSync();
+  const { isOnline, pendingCount, isSyncing, syncError } = useSync();
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <span
-        className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-sm font-medium ${
-          isOnline ? 'bg-success-soft text-success' : 'bg-danger-soft text-danger'
-        }`}
-      >
-        {isOnline ? <Wifi className="h-4 w-4" /> : <WifiOff className="h-4 w-4" />}
-        {isOnline ? 'Online' : 'Offline'}
-      </span>
-      {pendingCount > 0 && (
-        <span className="inline-flex items-center gap-1.5 rounded-full bg-warning-soft px-2.5 py-1 text-sm font-medium text-warning">
-          <CloudUpload className="h-4 w-4" />
-          {isSyncing ? 'Uploading' : 'Waiting'} {pendingCount}
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <span
+          className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-sm font-medium ${
+            isOnline ? 'bg-success-soft text-success' : 'bg-danger-soft text-danger'
+          }`}
+        >
+          {isOnline ? <Wifi className="h-4 w-4" /> : <WifiOff className="h-4 w-4" />}
+          {isOnline ? 'Online' : 'Offline'}
         </span>
+        {pendingCount > 0 && (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-warning-soft px-2.5 py-1 text-sm font-medium text-warning">
+            <CloudUpload className="h-4 w-4" />
+            {isSyncing ? 'Mock upload' : 'Queued'} {pendingCount}
+          </span>
+        )}
+      </div>
+      <p className="mt-1 text-xs text-ink-muted">Demo sync only; submissions are not sent to a server.</p>
+      {syncError && (
+        <p className="mt-2 rounded-lg bg-danger-soft px-3 py-2 text-sm text-danger" role="alert">
+          Mock upload failed: {syncError}. Your submission remains saved and will be retried automatically.
+        </p>
       )}
-    </div>
+      {!isOnline && pendingCount > 0 && (
+        <p className="mt-2 rounded-lg bg-warning-soft px-3 py-2 text-sm text-warning" role="status">
+          {pendingCount} submission{pendingCount === 1 ? '' : 's'} saved on this device and queued until internet returns.
+        </p>
+      )}
+    </>
   );
 }
 
 interface Props {
   /** Show a back arrow and a title instead of the greeting. */
   title?: string;
+  backTo?: string;
   children?: React.ReactNode;
 }
 
-export function AppHeader({ title, children }: Props) {
+export function AppHeader({ title, backTo = '/', children }: Props) {
   const { outlet } = useSession();
   const [menuOpen, setMenuOpen] = useState(false);
 
@@ -42,7 +56,7 @@ export function AppHeader({ title, children }: Props) {
     <header className="sticky top-0 z-20 border-b border-line bg-surface/95 px-4 pt-[max(env(safe-area-inset-top),12px)] pb-3 backdrop-blur">
       <div className="flex items-start gap-3">
         {title && (
-          <Link to="/" className="-ml-2 flex h-12 w-12 shrink-0 items-center justify-center rounded-full active:bg-canvas" aria-label="Back">
+          <Link to={backTo} className="-ml-2 flex h-12 w-12 shrink-0 items-center justify-center rounded-full active:bg-canvas" aria-label="Back">
             <ArrowLeft className="h-6 w-6" />
           </Link>
         )}

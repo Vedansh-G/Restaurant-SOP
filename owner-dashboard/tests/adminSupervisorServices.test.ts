@@ -3,6 +3,7 @@ import { listActivity } from '@/services/activityService';
 import { adminOutletIds, supervisorOutletIds } from '@/services/rules/access';
 import { presetRange } from '@/services/reportRange';
 import { getComplianceReport, getOverview } from '@/services/reportService';
+import { countPendingTaskOutcomes, getSupervisorChecklists } from '@/services/checklistInspectionService';
 import { decideSubmission, getMyPerformance, getMyQueue, getMyReviewHistory, getReviewBoard, getSubmissionDetail, getSupervisorHome, reassignSubmissions } from '@/services/reviewQueueService';
 import { DomainError } from '@/services/rules/errors';
 import { openAssignment } from '@/services/rules/reviewRotation';
@@ -11,6 +12,7 @@ import { orgState, resetOrgData } from '@/services/server/orgStore';
 import { getSopDetail, listAssignments, listSops } from '@/services/sopLibraryService';
 import { createWorker, getWorkerDetail, listManagedSupervisors, listWorkers } from '@/services/userService';
 import type { WorkerUser } from '@/types/model';
+import { evaluateTask } from '@/utils/compliance';
 
 /**
  * Admin + Supervisor services on the full generated organisation. Each call re-authorises the
@@ -125,6 +127,53 @@ describe('an Admin sees only their own outlets', () => {
 });
 
 describe('a Supervisor reviews only what is assigned to them', () => {
+  it('counts pending reviews independently of due-task compliance and keeps sync separate', () => {
+    const deadline = '2026-01-01T10:00:00.000Z';
+    const beforeDeadline = evaluateTask(deadline, [{ capturedAt: '2026-01-01T09:00:00.000Z', uploadedAt: '2026-01-01T09:05:00.000Z', decision: null }], '2026-01-01T09:30:00.000Z');
+    const afterDeadline = evaluateTask(deadline, [{ capturedAt: '2026-01-01T10:15:00.000Z', uploadedAt: '2026-01-01T10:20:00.000Z', decision: null }], '2026-01-01T10:30:00.000Z');
+    const waitingForSync = evaluateTask(deadline, [{ capturedAt: '2026-01-01T09:10:00.000Z', uploadedAt: null, decision: null }], '2026-01-01T09:30:00.000Z');
+    const reviewed = evaluateTask(deadline, [{ capturedAt: '2026-01-01T09:00:00.000Z', uploadedAt: '2026-01-01T09:05:00.000Z', decision: 'APPROVED' }], '2026-01-01T09:30:00.000Z');
+    const outcomes = [beforeDeadline, afterDeadline, waitingForSync, reviewed].map((evaluation) => evaluation.outcome);
+
+    expect(outcomes).toEqual(['AWAITING_REVIEW', 'AWAITING_REVIEW', 'AWAITING_SYNC', 'APPROVED_ON_TIME']);
+    expect(beforeDeadline.due).toBe(false);
+    expect(afterDeadline.due).toBe(true);
+    expect(countPendingTaskOutcomes(outcomes)).toEqual({ awaitingReview: 2, awaitingSync: 1 });
+  });
+
+  it('can inspect generated checklists and submissions only at currently assigned outlets', async () => {
+    const s = orgState();
+    const scope = new Set(supervisorOutletIds(s, 'sup-01'));
+    const result = await getSupervisorChecklists('sup-01', RANGE);
+
+    expect(result.outlets.map((o) => o.id).sort()).toEqual([...scope].sort());
+    expect(result.checklists.length).toBeGreaterThan(0);
+    for (const checklist of result.checklists) {
+      expect(scope.has(checklist.outlet.id)).toBe(true);
+      expect(checklist.checklist.outletId).toBe(checklist.outlet.id);
+      expect(checklist.tasks.map((task) => task.task.id)).toEqual(checklist.checklist.taskIds);
+      for (const task of checklist.tasks) {
+        expect(task.worker.id).toBe(task.task.assignedWorkerId);
+        expect(task.submissions.every((submission) => submission.outlet.id === checklist.outlet.id)).toBe(true);
+      }
+    }
+  }, 30_000);
+
+  it('worker details are available only for Workers at the Supervisor’s assigned outlets', async () => {
+    const s = orgState();
+    const scope = new Set(supervisorOutletIds(s, 'sup-01'));
+    const localWorker = [...s.users.values()].find((user) => user.role === 'WORKER' && scope.has(user.outletId));
+    const foreignWorker = [...s.users.values()].find((user) => user.role === 'WORKER' && !scope.has(user.outletId));
+    expect(localWorker?.role).toBe('WORKER');
+    expect(foreignWorker?.role).toBe('WORKER');
+    if (localWorker?.role !== 'WORKER' || foreignWorker?.role !== 'WORKER') return;
+
+    const detail = await getWorkerDetail('sup-01', localWorker.id, RANGE);
+    expect(detail.worker.id).toBe(localWorker.id);
+    expect(scope.has(detail.worker.outlet.id)).toBe(true);
+    expect(await code(getWorkerDetail('sup-01', foreignWorker.id, RANGE))).toBe('NOT_FOUND');
+  }, 30_000);
+
   it('queue, history and home contain only their own items at their outlets', async () => {
     const s = orgState();
     const scope = new Set(supervisorOutletIds(s, 'sup-01'));

@@ -35,7 +35,7 @@ export const STATUS_LABEL: Record<TaskStatus, string> = {
   NOT_STARTED: 'Not Started',
   PHOTO_CAPTURED: 'Photo Captured',
   WAITING_FOR_SYNC: 'Waiting for Sync',
-  PENDING_REVIEW: 'Pending Supervisor Review',
+  PENDING_REVIEW: 'Mock Review Pending',
   APPROVED: 'Approved',
   REJECTED: 'Rejected – Redo Required',
 };
