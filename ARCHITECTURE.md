@@ -1,15 +1,15 @@
 # Restaurant SOP Compliance — Frontend Architecture
 
 > **Status (15 Dec 2026)**
-> - **v1 is implemented:** a single-role owner dashboard plus the worker app, on mock data.
-> - **v2 is approved and not yet implemented:** the four-role design (Owner, Admin, Supervisor, Worker) described in this document.
-> - Sections tagged **[v1]** describe code that exists today.
-> - Sections tagged **[v2]** describe approved behaviour that is still to be built.
+> - The four-role frontend (Owner, Admin, Supervisor and Worker) is implemented across the two applications on mock data.
+> - Stage C1 reports, activity and CSV exports, and Stage C2 Owner/Admin profiles are implemented. The current gaps and placeholders are listed in §14.
+> - Sections tagged **[v1]** describe the original frontend baseline; **[v2]** identifies the approved architecture and is not, by itself, an implementation-status marker.
 >
 > **Scope: frontend only.**
 > - There is no backend, database, migration, real authentication or server infrastructure.
-> - Every rule here is *simulated* by centralised mock data and mock services, so that real REST APIs can replace them later.
+> - Every rule here is *simulated* by app-local mock data and mock services, so that real REST APIs can replace them later.
 > - Simulated rules (permission checks, timestamps, geofencing) are **not security**. They show the behaviour the backend must enforce.
+> - Current implementation status is distinguished from the target architecture in §14.
 
 ---
 
@@ -21,8 +21,8 @@
 | `worker-app/` | React, Vite, TypeScript, Tailwind v4, React Router, Lucide | Worker | Low-end Android phones |
 
 * **Folder name:** `owner-dashboard/` keeps its name even though it serves three roles. Renaming it would break scripts and links for no benefit.
-* **Separate data:** the two apps keep separate mock data. Shared IDs (outlets, workers) keep the demo story consistent.
-* **Visible gap:** a photo taken in the worker app does not appear in the dashboard until a real backend connects the two apps. This gap is intended.
+* **Separate mock stores:** `owner-dashboard/` uses its browser-side `orgStore` and command journal. `worker-app/` has independent mock accounts, checklists and device storage behind `KeyValueStorage`. Shared IDs keep the demo story consistent; they do not represent shared state or a shared identity service.
+* **No cross-app integration:** Worker submissions do not reach the dashboard, and Admin-side Worker/outlet changes do not update the Worker App. There is no shared authorized assignment API.
 
 ---
 
@@ -56,9 +56,13 @@ What each role may access:
 | Capture / submit / resubmit task photos | — | — | — | Own tasks |
 | Reports and analytics | Organisation | Owned outlets | Assigned outlets (basic) | Own progress |
 | Activity logs | All | Own actions and owned outlets | — | — |
-| Edit own profile | ✅ | ✅ | ✅ | Photo and contact number only |
+| Edit own profile | ✅ Name, email, phone | ✅ Name, email, phone | No profile editor (placeholder) | Not available; Worker profile is read-only |
 
 The Owner does **not** manage SOP templates or day-to-day users.
+
+The Owner and Admin profile screens expose only name, email and phone. `profile.edit` is granted to Owner and Admin; the update operation targets the authenticated actor and does not accept role, status, organization, outlet or permission changes. The Worker profile currently displays account and outlet details and supports logout, but does not edit profile fields. The Supervisor profile route is still a placeholder.
+
+The mock model contains one seeded organization and no organization/tenant identifier. Owner-wide reports and activity cover that single mock organization; cross-organization isolation cannot be represented or verified until the data model and backend provide tenant boundaries.
 
 ---
 
@@ -69,7 +73,7 @@ The Owner does **not** manage SOP templates or day-to-day users.
 * **Dashboard:** `/`, `/outlets`, `/outlets/[outletId]`, `/outlets/[outletId]/workers`, `/outlets/[outletId]/workers/[workerId]`.
 * **Worker app:** `/login`, `/`, `/history`.
 
-### [v2] target — owner-dashboard
+### Current role routes — owner-dashboard
 
 | Role | Routes |
 |---|---|
@@ -83,9 +87,11 @@ The Owner does **not** manage SOP templates or day-to-day users.
 * **Moved pages:** the current `/` and `/outlets` pages move under `/owner`. `/` then sends the signed-in user to their role's home page.
 * **Date in the URL:** the report date or date range stays in the URL (`?from=&to=`) so it survives drill-down.
 
-### [v2] target — worker-app
+### Current routes — worker-app
 
-`/login`, then `/` (Home), `/tasks`, `/tasks/:taskId`, `/submissions` and `/profile`, with a bottom navigation bar.
+`/login`, then `/` (Home), `/tasks`, `/tasks/:taskId`, `/submissions` and `/profile`, with a bottom navigation bar. The legacy `/history` route redirects to `/submissions`.
+
+The Supervisor checklist and individual Worker detail routes are implemented. `/supervisor/profile` remains a placeholder; Owner/Admin profiles are editable as described in §2, while the Worker profile is read-only.
 
 ---
 
@@ -197,7 +203,7 @@ interface ActivityLogEntry { id; at; actorId; actorRole; action; outletId?; targ
 
 ---
 
-## 5. Exclusive Admin-to-outlet ownership [v2]
+## 5. Exclusive Admin-to-outlet ownership
 
 ### Rules
 
@@ -232,6 +238,13 @@ interface ActivityLogEntry { id; at; actorId; actorRole; action; outletId?; targ
   - Because the picker only ever moves an outlet, two Admins can never hold the same one.
 * **Admin details page:** shows an outlet ownership timeline.
 
+The Owner-only outlet ownership commands are implemented in `services/rules/outletOwnership.ts` and authorized through the management command gate. Admin outlet scope is derived from current open ownership records; an Admin cannot assign or move outlet ownership.
+
+### Admin-side assignments
+
+* Admins can manage Workers and Supervisors only within their currently owned outlets. Worker creation, updates, deactivation and transfers use `workers.manage`; Supervisor assignment/removal and account operations use `supervisors.manage`. Supervisor account-wide activation/deactivation is refused when the Supervisor also works at another Admin's outlet.
+* Admin Worker transfer is a management-side move between two outlets owned by that Admin. It does not update the separate Worker App mock account or its local checklists. SOP assignment is a separate Admin capability and is likewise checked against current outlet ownership.
+
 ---
 
 ## 6. Review assignment: per-outlet round-robin [v2]
@@ -240,7 +253,7 @@ interface ActivityLogEntry { id; at; actorId; actorRole; action; outletId?; targ
 
 * A submission is assigned **when it reaches the server** (`uploadedAt`), not when the photo was taken.
 * An offline capture is therefore assigned after it syncs.
-* In the mock, an "upload" calls the same assignment function a backend would.
+* In the management-app mock, `markUploaded()` calls the same assignment function a backend would. The separate Worker App `uploadService` does not call it; linking the apps remains backend/integration work.
 
 ### Choosing the reviewer
 
@@ -339,7 +352,7 @@ The two are shown separately.
 
 ## 8. Simulated access control [v2]
 
-* **Mock API layer.** Every service function takes the signed-in user (the *actor*) and calls `authorize(actor, action, resource)` from `services/rules/access.ts` before touching `mockDb`.
+* **Mock API layer.** Management services resolve the signed-in user (the *actor*) and call `authorize(actor, action, resource)` from `services/rules/access.ts` before touching the `orgStore`.
   - It refuses inactive actors.
   - It refuses roles that lack the capability.
   - It refuses outlets outside the actor's current scope.
@@ -349,35 +362,41 @@ The two are shown separately.
 * **Route guards** in each role layout redirect users to their own role's home page. Hiding sidebar links is *not* the protection: the service checks are.
 * **Inactive accounts** are refused at mock login and on every call.
 * **Worker app:** its services are scoped to the signed-in worker's id from the session, never from the URL.
+* **Profile access:** `profile.view` is available to all roles. `profile.edit` is available only to Owner and Admin; the profile service reads and updates the actor's own record and validates only name, email and phone. The Worker profile has no editing operation, and the Supervisor profile screen remains a placeholder.
+* **Tenant boundary:** there is one mock organization and no organization ID in the model. The Owner sees all records in that seeded organization; this does not demonstrate multi-tenant isolation.
+* **Security limit:** these checks run in frontend code against browser storage. They are useful for exercising role behavior, but a user who controls the browser can alter client state; they are not a security boundary.
 * **For the backend:** all of this is a stand-in. The same checks must run server-side on every request; see §12.
 
 ---
 
 ## 9. Code organisation
 
-### [v1] layering — unchanged in v2
+### Current layering
 
 ```
-app/ (routes only) → features/* (screens) → hooks/* (useAsync-based data hooks) → services/* (mock API) → services/mockDb.ts → data/* (seed)
+app/ (routes only) → features/* (screens) → hooks/* (useAsync-based data hooks) → services/* (mock API and rules) → services/server/orgStore.ts → data/* (seed)
 ```
 
-### [v2] additions to owner-dashboard
+### Current owner-dashboard additions
 
 ```
 config/reviewPolicy.ts            REVIEW_OVERDUE_THRESHOLD_MINUTES and other tunables
 services/rules/
   access.ts                       authorize(actor, action, resource)
   outletOwnership.ts              assign / move / release, plus invariants
+  profiles.ts                     authenticated Owner/Admin self-profile update
   reviewRotation.ts               nextReviewer(), assignOnUpload(), reassign(), returnToPool()
   sopVersioning.ts                publish creates an immutable version; checklists snapshot a version
 services/                         authService, adminService, supervisorService, workerService,
                                   outletService, sopService, sopAssignmentService, reviewService,
-                                  reportService, activityService
+                                  reportService, activityService, profileService
 features/auth|shell|owner|admin|supervisor|reports|activity|users|sop-management|reviews
 components/ui/                    + Toast, Tabs, MultiSelect, DateRangePicker, charts/*
 data/                             admins, supervisors, sops, assignments, generator (mock only, clearly labelled)
 tests/                            rules and permission-matrix tests (Vitest)
 ```
+
+Owner and Admin reports reuse the same filtered report service and UI; Owner Activity uses the same activity service as Admin Activity with Owner-wide scope. Both report screens export the displayed report DTO through the shared `utils/csv.ts` serializer. CSV cells are quoted and escaped, formula-like text is neutralized, and typed numeric values (including negatives) remain numeric.
 
 ### Reuse of existing v1 code
 
@@ -391,44 +410,36 @@ tests/                            rules and permission-matrix tests (Vitest)
 
 The rules modules are pure TypeScript with no React, so they are directly testable and can serve as a reference spec for the backend.
 
-### Planned dependencies
+### Dependencies in use
 
 | Package | Purpose |
 |---|---|
-| `recharts` | Charts |
-| `vitest` (dev only) | Rule and permission tests |
+| `recharts` | Dashboard and report charts |
+| `vitest` (dev only) | Rule, permission and service tests |
 
-The worker app adds no new dependencies; IndexedDB is accessed through a small hand-written helper.
+The Worker App uses the existing `KeyValueStorage` adapter with browser `localStorage`; IndexedDB is not currently used.
 
 ---
 
 ## 10. Worker app [v1 + v2]
 
-### [v1] exists today
+### Current Worker frontend
 
 * **Camera:** in-app only (`getUserMedia`) with no gallery or file-picker fallback. A clear error appears when camera permission is denied.
 * **Photo size:** downscaled to 960 px, JPEG at quality 0.6.
 * **Simulated metadata:** capture time, GPS, distance and geofence result. All are labelled as device-reported.
-* **Offline-first upload queue:** `features/sync/syncEngine.ts`, with no React or DOM code.
+* **Tasks and submissions:** the app creates and stores checklists locally for the signed-in mock Worker. Workers can submit their own tasks and retake rejected tasks; attempts are kept in the local checklist store. These checklists and submissions are not read from or written to `owner-dashboard/`.
+* **Offline-first mock upload queue:** `features/sync/syncEngine.ts`, with no React or DOM code.
   - States: `LOCAL → QUEUED → UPLOADING → SYNCED`.
   - Retries use backoff, and the queue flushes again when the connection returns.
   - Items interrupted mid-upload return to the queue on restart.
   - A "Simulate offline" switch supports demos.
-
-### [v2] changes
-
-* **Navigation:** bottom navigation with Home, My Tasks, My Submissions and Profile.
-* **Profile:**
-  - The worker can change their photo (taken with the in-app camera) and contact number, and can use a mock "Change password".
-  - Outlet, role and employee ID are read-only.
-* **Storage:** move from localStorage to **IndexedDB** behind the existing `KeyValueStorage` adapter, so photos fit and survive restarts.
-* **Duplicate prevention:**
-  - Every submission carries a `clientSubmissionId`.
-  - The mock server ignores repeats of an id it has already received.
-  - The UI blocks a second submit while one is in flight or a non-rejected submission exists.
-* **Inactive accounts** cannot sign in.
-* **Task source:** tasks come from the outlet's daily checklist instances assigned to this worker, and are labelled with their SOP name.
-* **Review outcome:** an uploaded submission is never approved automatically. The worker sees "Awaiting review" until a Supervisor decides, then the decision, reviewer, date and any rejection reason.
+* **Sync limitation:** `uploadService` simulates network delay/failure and a successful local state transition; it does not send data to a server or the management app. A simulated “synced” submission is not evidence that a real upload or review occurred.
+* **Authentication and access:** mock accounts are checked for active Worker status and outlet existence. Checklist and task helpers scope data to the session Worker and outlet. These are client-side checks, not server-enforced authorization.
+* **Profile:** `/profile` displays the signed-in Worker and outlet information and supports logout. It currently has no profile-edit or password-change action.
+* **Storage:** the web implementation uses `localStorage` through `KeyValueStorage`. The planned IndexedDB migration has not been implemented.
+* **Not implemented:** the Worker submission type does not carry the target model's `clientSubmissionId`, and there is no server-side idempotency or duplicate-upload contract. Local task UI only permits a new submission for a task that is not started or whose latest attempt was rejected.
+* **Assignment limitation:** Workers cannot claim, reassign or transfer themselves or tasks in this app. There is no Worker-facing assignment operation or shared authorized assignment API. Admin transfers in `owner-dashboard/` are scoped to outlets owned by that Admin, but do not update the Worker App's separate mock account/checklist store.
 
 ---
 
@@ -452,7 +463,7 @@ Everything below lives in `data/` and is labelled as mock.
 
 | Area | Endpoints |
 |---|---|
-| Auth | `POST /auth/login`, `POST /auth/logout`, `POST /auth/change-password`, `GET /me` |
+| Auth | `POST /auth/login`, `POST /auth/logout`, `POST /auth/change-password`, `GET /me`, `PATCH /me/profile` (Owner/Admin name, email and phone only) |
 | Admins (Owner) | `GET/POST /admins`, `PATCH /admins/:id`, `POST /admins/:id/status`, `PUT /outlets/:id/admin` (move / release, transactional), `GET /outlets/:id/admin-history` |
 | Users (Admin) | `GET/POST /workers`, `PATCH /workers/:id`, `POST /workers/:id/transfer`, `POST /workers/:id/status`, `GET/POST /supervisors`, `PATCH /supervisors/:id`, `POST /supervisors/:id/status`, `POST/DELETE /supervisors/:id/outlets/:outletId` |
 | SOPs | `GET/POST /sops`, `PATCH /sops/:id` (details), `PUT /sops/:id/draft`, `DELETE /sops/:id/draft`, `POST /sops/:id/publish`, `POST /sops/:id/archive`, `POST /sops/:id/restore`, `DELETE /sops/:id` (never published only), `GET /sops/:id/versions`, `GET/POST /sop-assignments`, `POST /sop-assignments/:id/end` (splits shared records), `POST /sop-assignments/:id/upgrade` |
@@ -463,6 +474,8 @@ Everything below lives in `data/` and is labelled as mock.
 | Activity | `GET /activity?…` |
 
 Every endpoint must authorise role, active status and outlet scope server-side (§8).
+
+None of these endpoints is implemented. `POST /workers/:id/transfer` is an intended Admin operation, not a Worker self-assignment API. Cross-app Worker/account/task synchronization requires a shared data/API contract and server-side authorization; no such integration currently exists.
 
 ---
 
@@ -502,6 +515,15 @@ The project pauses for review after Phases 3, 5 and 7.
 | 7 | Reports and CSV export, activity logs, toasts, IndexedDB storage, duplicate-submission prevention |
 | 8 | Typecheck, build, Vitest rule and permission tests, and a click-through of every role in the browser |
 
+### Current implementation status
+
+* **Worker Stage A:** task list/detail, camera capture, own-task submission/resubmission, read-only profile/logout and the local mock sync queue are implemented. No real upload, shared dashboard data, IndexedDB migration or server idempotency is present.
+* **Supervisor Stage B:** assigned-outlet checklist inspection and individual Worker detail are implemented. Review queues, round-robin assignment, decisions and append-only history remain in the existing mock services.
+* **Stage C1:** Owner Reports, Owner Activity, and Owner/Admin report CSV export are implemented with existing scoped report/activity services.
+* **Stage C2:** Owner/Admin self-profile screens are implemented for name, email and phone only, with `profile.edit` restricted to those two roles.
+* **Remaining frontend gaps:** Supervisor Profile is still a placeholder. Worker profile editing and Worker-facing assignment actions are not implemented. The Worker App and Owner Dashboard do not share assignment or operational state.
+* **Backend work still required:** real authentication and server-side authorization; tenant identifiers and cross-organization isolation; shared persistence and Worker-to-dashboard sync; server-generated/served daily checklists; trusted upload timestamps and idempotency; and persistence for profile, user, outlet, SOP, assignment, review, report and activity operations. IndexedDB is also still a planned Worker storage improvement.
+
 **Added in the Admin + Supervisor batch (Phases 4–5).**
 
 * **Commands:**
@@ -516,10 +538,10 @@ The project pauses for review after Phases 3, 5 and 7.
   - `reportService.getOverview` and `getComplianceReport` take an optional `outletId`, checked against the caller's scope.
   - `getSubmissionDetail` returns `canDecide` and `canReassign`. The UI shows actions only from these, and the command re-checks them.
 * **Shared screens:** the Owner overview, outlet list, outlet detail and Supervisor pages are reused by Admins through `features/org/useOrgLinks.ts`. Links and Owner-only parts follow the signed-in role. The Supervisor page has `owner | admin | self` modes.
-* **Nav and placeholders:**
+* **Navigation and placeholders:**
   - `/admin/reviews` is a new nav item (`reviews.reassign`).
   - The Supervisor "Reports" nav item is now "My Performance".
-  - Still placeholders: Supervisor Checklists, `/supervisor/workers/[workerId]`, and every Profile page.
+  - Supervisor Checklists and `/supervisor/workers/[workerId]` are implemented; Owner/Admin Profile pages are implemented, and the Worker Profile is read-only. The Supervisor Profile route remains a placeholder.
 
 **Added in Phase 3.**
 
