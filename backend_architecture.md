@@ -1,0 +1,1010 @@
+# Restaurant SOP Compliance App — V3 Backend Architecture
+
+**Status:** Consolidated V3 architecture proposal; pending final review
+**Scope:** Backend implementation, Stage D onward
+**Architecture principle:** Preserve the existing Stage A–C frontend work and business rules. Introduce the backend incrementally, with no unnecessary frontend redesign.
+
+> This document describes the proposed backend, not implemented functionality. The repository currently contains the two frontend applications and their mock services; it has no backend, PostgreSQL database, API or migrations.
+>
+> **Decision status**
+> - **Finalized within this proposal:** the six major blocker solutions (§5), eight technical blocker solutions (§6), and decisions that must not be silently changed (§14).
+> - **Proposed implementation details:** technology stack, modular-monolith modules, conceptual entities, route groups, roadmap and integration approach. Route groups are not endpoint contracts.
+> - **Pending technical specification:** the items in §15 must be clarified and reviewed before the corresponding implementation begins.
+
+---
+
+## 1. Purpose and system overview
+
+The Restaurant SOP Compliance App digitizes daily restaurant operations across multiple outlets.
+
+It replaces paper-based SOP checklists and WhatsApp-based reporting with a system in which:
+
+- Workers receive and complete assigned SOP tasks.
+- Workers can capture photo evidence and work offline.
+- Supervisors review submissions and approve or reject them.
+- Admins manage outlets, workers, SOP templates, shifts and assignments.
+- Owners monitor compliance across the organization.
+- All business data is stored centrally and securely.
+
+The backend must become the single source of truth for authentication, tenant isolation, assignments, tasks, submissions, evidence and reviews.
+
+### Existing frontend applications
+
+These remain separate:
+
+| Application | Technology | Primary users |
+|---|---|---|
+| `worker-app` | React, Vite, TypeScript, Tailwind | Workers |
+| `owner-dashboard` | Next.js App Router, TypeScript, Tailwind | Owner, Admin, Supervisor |
+
+Do not create separate Admin or Supervisor frontend applications. Their workflows remain inside `owner-dashboard`.
+
+The Worker app must remain modular and mobile-first, with future React Native conversion in mind.
+
+---
+
+## 2. Proposed V3 backend technology stack
+
+The consolidated proposal retains the previously discussed modular-monolith stack.
+
+| Layer | Technology | Responsibility |
+|---|---|---|
+| Backend runtime | Node.js + TypeScript | Backend execution |
+| HTTP framework | Fastify | API routing and request handling |
+| Database | PostgreSQL | Persistent application data |
+| ORM | Drizzle ORM | Typed database access and migrations |
+| Background jobs | pg-boss | Asynchronous jobs using PostgreSQL |
+| Object storage | MinIO | Photo and evidence storage |
+| API style | REST | Communication with both frontends |
+
+### Why a modular monolith?
+
+The backend will be one deployable application with clearly separated modules.
+
+It will not be split into microservices at this stage.
+
+This gives us:
+- Clear separation of responsibilities.
+- Simpler deployment and debugging.
+- Easier database transactions.
+- Less infrastructure complexity.
+- Room to extract services later if actual scale requires it.
+
+**Important:** Do not independently replace these technologies or introduce Redis, Kafka, separate microservices or another database without an explicit architecture review.
+
+---
+
+## 3. High-level architecture
+
+```text
+                  WORKER APP
+               React + Vite
+                     |
+                     |
+                     v
+              REST API (Fastify)
+                     ^
+                     |
+                     |
+             OWNER DASHBOARD
+                 Next.js
+                     |
+                     v
+       +-----------------------------+
+       |       BACKEND MODULES       |
+       |                             |
+       |  Authentication             |
+       |  Organization Management    |
+       |  Outlet Management          |
+       |  Worker Management          |
+       |  Assignments                |
+       |  SOP Management             |
+       |  Shift Management           |
+       |  Task Generation            |
+       |  Submissions                |
+       |  Evidence Management        |
+       |  Offline Synchronization    |
+       |  Supervisor Review          |
+       |  Analytics                  |
+       +-----------------------------+
+                     |
+                     v
+              PostgreSQL
+                     |
+              +------+------+
+              |             |
+              v             v
+           pg-boss        MinIO
+         Background     Photo Evidence
+            Jobs
+```
+
+### Backend request architecture
+
+Every API request should follow this separation:
+
+**Route → Controller → Service → Repository/Database → PostgreSQL**
+
+Responsibilities:
+
+- **Route:** HTTP method, URL, authentication and validation registration.
+- **Controller:** Extracts request information and constructs the HTTP response.
+- **Service:** Implements business rules and coordinates operations.
+- **Repository:** Performs database queries and persistence.
+- **Database:** Stores authoritative application data.
+
+Evidence storage has a separate storage service responsible for object upload, retrieval and deletion. Database transactions and object-storage operations must be coordinated through explicit workflows rather than assumed to be one atomic transaction.
+
+---
+
+## 4. Core backend modules
+
+### 4.1 Authentication and authorization
+
+Responsibilities:
+- User authentication.
+- Password handling.
+- Session/token lifecycle.
+- Role-based access control.
+- Organization-scoped authorization.
+- Protected API routes.
+
+Roles:
+- Owner
+- Admin
+- Supervisor
+- Worker
+
+Authorization must be enforced on the server. Hiding frontend pages or buttons is not security.
+
+A user must never access another organization's data merely by changing an ID in an API request.
+
+The precise authentication mechanism, token lifecycle, refresh strategy and password-reset flow must be specified in the API/security design before implementation.
+
+### 4.2 Organization management
+
+Responsibilities:
+- Create and manage organizations.
+- Maintain organization-level settings.
+- Associate outlets, employees and users with the correct organization.
+- Enforce tenant isolation.
+
+Every relevant business record must have an appropriate organization relationship.
+
+### 4.3 Outlet management
+
+Responsibilities:
+- Create, update and manage outlets.
+- Store outlet details.
+- Store the outlet's IANA timezone.
+- Manage outlet-specific configurations.
+
+**Business rule:** An outlet can belong to only one Admin. An Admin may manage multiple outlets. Two Admins must never have overlapping outlet assignments.
+
+The backend must enforce this rule, not just the UI.
+
+### 4.4 Worker management and outlet assignment history
+
+Responsibilities:
+- Create and manage workers.
+- Assign workers to outlets.
+- Maintain historical assignment records.
+- Track active and inactive assignments.
+- Support legitimate offline work after an outlet transfer.
+
+Do not overwrite a worker's assignment in a way that destroys history.
+
+If a worker transfers from Outlet A to Outlet B:
+- Existing Outlet A tasks remain valid.
+- No new Outlet A tasks should be generated for that worker after the transfer takes effect.
+- Legitimate offline completion of an existing Outlet A task must still synchronize against the original task and assignment history.
+
+Workers cannot assign themselves to outlets. Assignment remains Admin/server-controlled.
+
+### 4.5 SOP template management
+
+Responsibilities:
+- Create SOP templates.
+- Organize Start of Day and End of Day checklists.
+- Add, edit and deactivate tasks.
+- Configure photo requirements.
+- Configure task instructions and deadlines.
+- Maintain template versions.
+
+**Historical snapshot rule:** When a checklist is generated, it must preserve the SOP version and task content used at that time.
+
+Editing a reusable SOP template affects future generated checklists. It must not silently change already-generated historical checklists.
+
+### 4.6 Shift management
+
+Responsibilities:
+- Define shifts.
+- Associate workers with shifts.
+- Define relevant shift timing.
+- Support task-generation rules based on shift eligibility.
+
+### 4.7 Task generation and assignment
+
+Responsibilities:
+- Generate daily tasks from SOP templates.
+- Associate tasks with the correct outlet, worker and shift.
+- Preserve the original SOP snapshot.
+- Avoid duplicate task generation.
+- Respect worker assignment history.
+- Use outlet-local service dates and timezone rules.
+
+Task generation must be idempotent: rerunning the same generation operation must not create duplicate logical tasks.
+
+**Off-shift generation rule:**
+
+```text
+generationCrew = onShift || crew
+```
+
+The eligible generation crew consists of workers who are either on shift or included in the crew.
+
+For deterministic processing, sort by:
+
+1. `employee_number`
+2. `worker_id`
+
+### 4.8 Submission management
+
+Responsibilities:
+- Receive task submissions.
+- Validate submission ownership and task eligibility.
+- Persist submission metadata.
+- Track submission status.
+- Enforce idempotency.
+- Maintain submission history.
+
+A submission must reference the original task and the worker who performed it.
+
+### 4.9 Evidence management
+
+Responsibilities:
+- Secure photo upload.
+- Image validation.
+- Server-generated storage keys.
+- Evidence metadata.
+- Evidence-to-submission association.
+- Evidence retrieval authorization.
+- Orphan evidence cleanup.
+
+The client must never decide arbitrary object-storage paths.
+
+### 4.10 Offline synchronization
+
+Responsibilities:
+- Receive submissions created while offline.
+- Process the local outbox.
+- Preserve client-generated submission identities.
+- Prevent duplicate submissions.
+- Handle retry and conflict scenarios.
+- Distinguish device-local work from server-received work.
+
+The Worker app's existing offline outbox and command-journal/recovery behavior must be preserved. Backend integration should use minimal adapters rather than replacing working frontend logic without justification.
+
+### 4.11 Supervisor review
+
+Responsibilities:
+- Fetch submissions awaiting review.
+- Assign submissions to eligible Supervisors.
+- Approve or reject submissions.
+- Store review timestamps and reasons.
+- Preserve review history.
+
+**Review assignment rule:** Automatic round-robin per outlet among active Supervisors assigned to that outlet.
+
+The assignment operation must be concurrency-safe so that simultaneous submissions do not produce incorrect reviewer allocation.
+
+### 4.12 Dashboards and analytics
+
+Responsibilities:
+- Organization-level compliance.
+- Outlet-level compliance.
+- Worker progress.
+- Task completion.
+- Rejections.
+- Overdue tasks.
+- Submission and review trends.
+
+Analytics must use server-received records, not unsubmitted local device data.
+
+### 4.13 Background jobs
+
+Use pg-boss for appropriate asynchronous operations, including:
+- Task generation.
+- Evidence cleanup.
+- Other operations that do not need to block an HTTP request.
+
+Jobs must be safe to retry and must not create duplicate business records.
+
+---
+
+# 5. The six major blockers – finalized solutions
+
+## Major blocker 1: Offline metrics and PENDING_SYNC/AWAITING_REVIEW distinction
+
+### Problem
+
+A worker may complete a task while offline. The device knows about the submission, but the server does not.
+
+If the dashboard counts that submission as received or awaiting review before synchronization, the metrics become misleading.
+
+### Final decision
+
+Use separate meanings for device-local and server-side states.
+
+```text
+Worker completes task offline
+          |
+          v
+Device stores submission
+          |
+          v
+PENDING_SYNC
+          |
+          | Internet available
+          v
+Server receives and commits submission
+          |
+          v
+AWAITING_REVIEW
+          |
+          v
+Supervisor review
+```
+
+- `PENDING_SYNC` is a local device state.
+- `AWAITING_REVIEW` is a server-side state.
+- The server must never report a submission it has not received.
+- Dashboard metrics must not count device-only submissions as server-received work.
+
+## Major blocker 2: Evidence upload preflight and authorization race
+
+### Problem
+
+A task or outlet assignment may change between authorization and submission. Allowing the client to choose a storage path also creates a security risk.
+
+### Final decision
+
+Use a server-controlled upload workflow:
+
+1. Authenticate the user.
+2. Perform server-side preflight.
+3. Fetch and validate the task and outlet relationship.
+4. Derive the storage key on the server.
+5. Authorize and perform the upload.
+6. Begin a database transaction.
+7. Lock and revalidate the relevant records.
+8. Commit the submission and evidence association transactionally.
+9. If the operation cannot complete, retain a recoverable upload record for cleanup.
+
+The client must not control the final object-storage key.
+
+## Major blocker 3: Orphan evidence cleanup race
+
+### Problem
+
+A cleanup job could delete an image while another request is trying to attach that image to a valid submission.
+
+### Final decision
+
+Introduce a PostgreSQL `evidence_uploads` registry with lifecycle states and leases.
+
+Required behavior:
+- Register uploaded evidence.
+- Track whether it is unattached or attached.
+- Allow cleanup to claim an eligible orphan atomically.
+- Prevent attachment after the cleanup claim.
+- Never sweep attached evidence.
+- Retry failed deletion.
+- Fail closed when cleanup cannot safely establish eligibility.
+
+The cleanup process must use atomic claim-before-delete semantics.
+
+## Major blocker 4: AI photo relevance
+
+### Problem
+
+A photograph may be valid but unrelated to the SOP task.
+
+### Final decision
+
+AI photo relevance is deferred.
+
+It is not a dependency for backend launch or the core workflow. The architecture should leave room for later integration, without adding an AI service to the initial backend implementation.
+
+## Major blocker 5: Photo authenticity and capture
+
+### Problem
+
+A worker might submit an old or unrelated image instead of capturing current evidence.
+
+### Final decision
+
+The Worker app should support:
+- In-app camera capture.
+- Immediate retake or submission.
+- Secure offline image storage.
+- SHA-256 evidence hashing.
+- Capture timestamps.
+- Server receipt timestamps.
+- GPS coordinates and accuracy metadata when available.
+
+Metadata is a risk signal, not proof of authenticity.
+
+Do not claim that timestamps, GPS or hashes alone prove a photograph was captured at the claimed location or time.
+
+## Major blocker 6: Off-shift task generation
+
+### Problem
+
+Task generation may incorrectly exclude workers who are part of the eligible crew but are not currently marked on shift.
+
+### Final decision
+
+Use:
+
+```text
+generationCrew = onShift || crew
+```
+
+Apply deterministic sorting by `employee_number`, then `worker_id`.
+
+Do not change this business rule independently during implementation.
+
+---
+
+# 6. The eight technical blockers – finalized solutions
+
+## Technical blocker 1: Submission fingerprinting and canonical JSON
+
+Use JSON Canonicalization Scheme (JCS) to normalize the logical submission metadata before hashing.
+
+Calculate SHA-256 over the canonical submission representation, including:
+- Task/submission identity.
+- Relevant submission metadata.
+- Original evidence hash.
+
+Exclude volatile fields that should not change the logical identity, such as server receipt time or retry-specific transport metadata.
+
+**Approved decision: Option A.** The fingerprint represents the complete logical submission, including task identity.
+
+The implementation must document exactly which fields participate in the canonical payload.
+
+## Technical blocker 2: Image validation
+
+Validate uploaded images using:
+- Maximum file size.
+- File signature/magic bytes.
+- Actual decoding validity.
+- Image dimensions.
+- Total pixel limits.
+
+Accept:
+- JPEG
+- PNG
+- WebP
+
+Reject:
+- Corrupt images.
+- Unsupported formats.
+- SVG.
+- Excessive dimensions or pixel counts.
+
+Hash the original bytes and preserve the original evidence unmodified.
+
+Image validation is not proof of authenticity.
+
+Exact size and pixel limits must be established as configuration values before implementation and covered by tests.
+
+## Technical blocker 3: Idempotency and concurrency
+
+Every logical client submission receives a persistent client-generated UUID.
+
+Enforce uniqueness using:
+
+```text
+(organization_id, worker_id, key)
+```
+
+Expected behavior:
+
+| Situation | Required result |
+|---|---|
+| Same key, same payload | Return original result |
+| Same key, changed payload | Conflict |
+| Two simultaneous requests | Only one logical submission |
+| Retry after successful request | Return original result |
+| Rejected task resubmission | New submission identity/key |
+
+The uniqueness constraint must be enforced by PostgreSQL, not just application-level checks.
+
+## Technical blocker 4: Timestamp and clock skew
+
+Preserve separate timestamps:
+
+- `captured_at`: Device-reported capture time.
+- `received_at`: Server-generated UTC receipt time.
+- `reviewed_at`: Server-generated UTC review time.
+
+Flag suspicious future or old capture timestamps for review or reporting.
+
+Do not automatically reject submissions solely because of timestamp anomalies.
+
+Offline synchronization delay is not the same thing as device clock skew.
+
+## Technical blocker 5: Worker outlet assignment history
+
+Maintain assignment history rather than overwriting the current assignment.
+
+The system must preserve:
+- Original assignment.
+- Assignment start and end.
+- Transfer history.
+- Task-to-original-assignment relationship.
+
+Existing tasks must remain valid after transfer.
+
+Legitimate offline completion must still synchronize against the original task and assignment history.
+
+## Technical blocker 6: Outlet timezone
+
+Store timestamps in UTC.
+
+Use each outlet's IANA timezone for:
+- Service dates.
+- Task generation.
+- Deadlines.
+- Overdue calculations.
+- Reporting.
+
+Explicitly handle daylight-saving transitions where applicable.
+
+Do not assume the server timezone or browser timezone is the outlet timezone.
+
+## Technical blocker 7: API and database security
+
+Enforce:
+- Consistent API error responses.
+- Correct HTTP status mappings.
+- Restricted database privileges.
+- Organization-scoped queries.
+- Parameterized SQL.
+- Secure logging.
+- Server-side authorization.
+- Safe handling of secrets.
+
+PostgreSQL Row-Level Security (RLS) will be evaluated as defense in depth.
+
+Before enabling RLS, verify connection-pooling behavior, transaction-scoped tenant context, background-job context and protection against tenant context leakage.
+
+RLS must not be treated as a substitute for correct application authorization.
+
+## Technical blocker 8: Roadmap dependencies and route-to-service mapping
+
+Every API endpoint must have a documented contract.
+
+For each endpoint, document:
+
+1. HTTP method and URL.
+2. Authentication requirements.
+3. Role and permission requirements.
+4. Request schema.
+5. Response schema.
+6. Controller.
+7. Service.
+8. Tables read and modified.
+9. Transaction boundary.
+10. Expected error codes.
+11. Idempotency requirements.
+12. Acceptance and edge-case tests.
+
+No endpoint should be implemented without understanding its business rules and dependencies.
+
+---
+
+# 7. Core data model – conceptual entities
+
+The following is the conceptual data model. It is not yet the final SQL schema.
+
+| Entity | Purpose |
+|---|---|
+| organizations | Tenant/company records |
+| users | Login identities and roles |
+| outlets | Restaurant locations and timezones |
+| admin_outlet_assignments | Exclusive Admin-to-outlet ownership |
+| workers | Worker profiles |
+| worker_outlet_assignments | Historical worker assignments |
+| supervisors | Supervisor profiles or role-linked users |
+| supervisor_outlet_assignments | Supervisor eligibility per outlet |
+| shifts | Shift definitions |
+| worker_shifts | Worker-to-shift associations |
+| sop_templates | Reusable SOP definitions |
+| sop_template_versions | Version history |
+| sop_tasks | Tasks within SOP versions |
+| generated_checklists | Historical generated checklist snapshots |
+| tasks | Individual assigned task instances |
+| submissions | Worker submission records |
+| evidence_uploads | Upload lifecycle and cleanup registry |
+| submission_evidence | Submission-to-evidence association |
+| reviews | Supervisor review records |
+| idempotency_records | Request identity and retry handling, if separate from submissions |
+| background_job_metadata | Application-level job tracking where required |
+
+### Important data integrity principles
+
+- Every tenant-owned record must be associated with the correct organization.
+- Foreign keys must preserve valid relationships.
+- Unique constraints must enforce critical business invariants.
+- Historical assignment and SOP records must not be destroyed by routine updates.
+- Database migrations must be version-controlled.
+- Avoid storing the same authoritative business fact in multiple unrelated places.
+
+The exact table definitions, indexes, constraints and deletion policies must be designed before migrations are created.
+
+---
+
+# 8. API design principles
+
+The backend will expose versioned REST endpoints.
+
+A possible route organization is:
+
+```text
+/api/v1/auth
+/api/v1/organizations
+/api/v1/outlets
+/api/v1/workers
+/api/v1/assignments
+/api/v1/shifts
+/api/v1/sops
+/api/v1/tasks
+/api/v1/submissions
+/api/v1/evidence
+/api/v1/sync
+/api/v1/reviews
+/api/v1/analytics
+```
+
+These are proposed route groups, not finalized endpoint contracts.
+
+### API response consistency
+
+Success and error responses should follow consistent conventions.
+
+For example, an error response should communicate:
+- A stable error code.
+- A human-readable message.
+- Optional validation details.
+- A request/correlation identifier where appropriate.
+
+Use correct HTTP status codes, including:
+- `400` – Invalid request.
+- `401` – Unauthenticated.
+- `403` – Unauthorized.
+- `404` – Resource not found or intentionally concealed.
+- `409` – Conflict or idempotency mismatch.
+- `422` – Semantically invalid input.
+- `500` – Unexpected server error.
+
+Do not expose stack traces, secrets, SQL details or sensitive user information to clients.
+
+---
+
+# 9. Submission and offline synchronization lifecycle
+
+The submission workflow is one of the most critical parts of the entire system.
+
+```text
+Worker opens assigned task
+          |
+          v
+Worker completes task
+          |
+          v
+Photo captured if required
+          |
+          v
+Submission saved locally
+          |
+          v
+PENDING_SYNC
+          |
+          v
+Connectivity available
+          |
+          v
+Server authentication and validation
+          |
+          v
+Evidence upload preflight
+          |
+          v
+Evidence upload
+          |
+          v
+Transactional revalidation
+          |
+          v
+Submission and evidence committed
+          |
+          v
+AWAITING_REVIEW
+          |
+          v
+Supervisor assignment
+          |
+          v
+Supervisor reviews
+       /       \
+      v         v
+  APPROVED   REJECTED
+```
+
+### Required guarantees
+
+- No duplicate logical submission.
+- No client-controlled evidence storage paths.
+- No submission against an unauthorized task.
+- No loss of valid offline work merely because the worker changed outlets.
+- No dashboard counting of unseen local submissions.
+- No cleanup deletion of evidence that has been attached.
+- No silent mutation of historical task or SOP snapshots.
+
+---
+
+# 10. Security and tenant isolation
+
+Security must be designed into the backend from the first implementation stage.
+
+### Organization isolation
+
+Every request must establish the authenticated user's organization context.
+
+Every service and repository query must enforce the appropriate organization boundary.
+
+Never trust organization IDs, worker IDs, outlet IDs or roles supplied by the client without validating their relationship to the authenticated user.
+
+### Database access
+
+- Use parameterized queries or safe ORM operations.
+- Avoid unrestricted database credentials.
+- Separate application privileges from migration privileges where appropriate.
+- Do not expose database credentials to either frontend.
+- Verify RLS and connection-pooling behavior before relying on RLS.
+
+### Evidence access
+
+- Authorize evidence access against the associated organization, task and submission.
+- Do not expose unrestricted object-storage credentials.
+- Use server-controlled object keys.
+- Keep evidence retrieval behind an authorization-aware mechanism.
+
+### Logging
+
+Log useful operational information without recording:
+- Passwords.
+- Authentication secrets.
+- Raw tokens.
+- Sensitive image contents.
+- Unnecessary personal data.
+
+---
+
+# 11. Implementation roadmap – Stage D onward
+
+Implementation must follow dependency order. Do not start all modules simultaneously.
+
+| Stage | Scope | Main outcome |
+|---|---|---|
+| D1 | Backend foundation and authentication | Running Fastify API, database connection, auth foundation |
+| D2 | Organization, outlet and worker management | Tenant structure and core management APIs |
+| D3 | Worker assignment history and shifts | Correct assignment and shift rules |
+| D4 | SOP templates and versioning | Versioned SOP management |
+| D5 | Task generation and assignment | Reliable daily task generation |
+| D6 | Submissions and evidence storage | Secure submission workflow |
+| D7 | Offline sync and idempotency | Reliable retry and synchronization |
+| D8 | Supervisor review | Round-robin review assignment and decisions |
+| D9 | Dashboards and analytics | Server-backed compliance metrics |
+| D10 | Evidence orphan cleanup | Safe lifecycle cleanup |
+| D11 | AI photo relevance | Deferred optional integration |
+
+### Dependency order
+
+1. Authentication and organization management.
+2. Outlet and Worker management.
+3. Worker outlet assignment history.
+4. SOP templates and shift management.
+5. Task generation and assignment.
+6. Task submission and evidence storage.
+7. Offline synchronization and idempotency.
+8. Supervisor review.
+9. Dashboards and analytics.
+10. Evidence orphan cleanup.
+11. AI photo relevance integration.
+
+Do not begin a dependent stage until its prerequisites and acceptance tests are complete.
+
+---
+
+# 12. Frontend integration and migration strategy
+
+The existing frontend applications must be preserved.
+
+### Worker app
+
+Retain:
+- Existing screens and navigation.
+- Existing task workflow.
+- Existing offline outbox.
+- Existing local command-journal/recovery behavior.
+- Existing photo-capture experience.
+- Existing UI and business rules.
+
+Replace mock services with real API adapters incrementally.
+
+The backend integration must not break the local-first offline workflow.
+
+### Owner dashboard
+
+Retain:
+- Owner workflows.
+- Admin workflows.
+- Supervisor workflows.
+- Outlet and worker management screens.
+- SOP management screens.
+- Review screens.
+- Existing navigation and layout.
+
+Replace mock stores and data services with server-backed APIs incrementally.
+
+### Integration principle
+
+Do not rewrite the frontends just because a backend is being introduced.
+
+First map existing frontend services, stores, types and workflows to the backend contracts. Introduce only the adapters and changes genuinely required.
+
+---
+
+# 13. Testing and acceptance requirements
+
+Every stage must include tests before it is considered complete.
+
+### General tests
+
+- Valid and invalid authentication.
+- Role and permission enforcement.
+- Organization isolation.
+- Invalid IDs and cross-tenant access attempts.
+- Database constraint behavior.
+- Correct API status codes.
+- Error response consistency.
+
+### Business-rule tests
+
+- Exclusive Admin outlet assignments.
+- Worker outlet transfer history.
+- Existing tasks surviving worker transfer.
+- No new tasks for a previous outlet after transfer.
+- Historical SOP snapshot preservation.
+- Deterministic task generation.
+- Off-shift generation rule.
+- Round-robin Supervisor assignment.
+
+### Submission and evidence tests
+
+- Same idempotency key and same payload.
+- Same idempotency key and changed payload.
+- Concurrent duplicate submissions.
+- Offline retry.
+- Upload authorization race.
+- Invalid and corrupt images.
+- Evidence attachment during cleanup.
+- Failed deletion retry.
+- Unauthorized evidence retrieval.
+
+### Time and reporting tests
+
+- Outlet-local service dates.
+- UTC timestamp persistence.
+- Daylight-saving transitions.
+- Future and old capture timestamps.
+- Offline synchronization delays.
+- Dashboard counts excluding local-only submissions.
+
+A stage is complete only when its acceptance criteria and relevant regression tests pass.
+
+---
+
+# 14. Decisions that must not be silently changed
+
+The following decisions are part of the finalized V3 design:
+
+1. Keep two separate frontends.
+2. Keep Admin and Supervisor inside the Owner Dashboard.
+3. Use the proposed modular-monolith architecture.
+4. Use PostgreSQL as the central source of truth.
+5. Preserve historical SOP snapshots.
+6. Preserve worker outlet assignment history.
+7. Keep worker assignments Admin/server-controlled.
+8. Enforce exclusive Admin outlet ownership.
+9. Use Supervisor round-robin assignment per outlet.
+10. Use `generationCrew = onShift || crew`.
+11. Distinguish local `PENDING_SYNC` from server `AWAITING_REVIEW`.
+12. Use server-controlled evidence paths and upload preflight.
+13. Use an evidence upload registry and atomic cleanup claims.
+14. Use JCS canonicalization and SHA-256 submission fingerprinting.
+15. Enforce persistent submission UUID idempotency.
+16. Preserve capture, receipt and review timestamps separately.
+17. Use outlet IANA timezones for business dates and deadlines.
+18. Validate image format, decoding, dimensions and pixel limits.
+19. Evaluate RLS with connection-pooling safety.
+20. Defer AI photo relevance until after core backend delivery.
+
+---
+
+# 15. Items requiring explicit technical specification before implementation
+
+These are not reasons to redesign V3. They are details that must be resolved while turning the architecture into implementable contracts.
+
+| Item | Required clarification |
+|---|---|
+| Authentication | Exact session/token and refresh strategy |
+| Database | Final ERD, columns, constraints and indexes |
+| RLS | Exact tenant context mechanism and pool-safety tests |
+| Image limits | Configurable maximum bytes, dimensions and pixels |
+| Upload lifecycle | Exact registry states, lease rules and failure recovery |
+| Idempotency | Exact canonical payload fields and retention policy |
+| API contracts | Full request/response schemas and endpoint permissions |
+| Time rules | Exact deadline and service-date boundary semantics |
+| Deployment | Production hosting, backups, secrets and storage configuration |
+| Frontend integration | Exact mapping of existing mock services to API adapters |
+
+These details should be documented and reviewed before the corresponding code is written.
+
+---
+
+# 16. Working protocol for GitHub Copilot Agent
+
+Copilot must follow these rules:
+
+1. Read the existing repository and architecture documentation before making changes.
+2. Preserve completed Stage A–C functionality.
+3. Do not independently redesign the architecture.
+4. Do not introduce unapproved technologies.
+5. Do not make broad frontend refactors.
+6. Do not create database tables before the schema and migration plan are reviewed.
+7. Do not implement multiple stages in one uncontrolled change.
+8. Keep business logic in services, not route handlers.
+9. Include tests for every important business rule.
+10. Report changed files, commands run, test results and unresolved issues.
+11. Stop at the end of each approved stage.
+12. Wait for explicit approval before moving to the next stage.
+
+### Required completion report after every stage
+
+Copilot must provide:
+
+- What was implemented.
+- Files created or modified.
+- Database migrations created.
+- API endpoints added.
+- Business rules enforced.
+- Tests executed and results.
+- Known limitations.
+- Any architecture deviations proposed.
+
+No deviation is accepted without review.
+
+---
+
+# Final architecture principle
+
+**The backend must adapt to the existing Restaurant SOP application—not force the existing application to be rebuilt around the backend.**
+
+The objective is a reliable, secure, multi-tenant SOP compliance system that handles real restaurant workflows, including offline work, evidence uploads, historical records, task generation and supervisor review.
+
+This document is the consolidated V3 backend specification for review. It becomes the implementation source of truth after the remaining technical specifications are reviewed and approved.

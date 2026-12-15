@@ -1,17 +1,45 @@
-# Restaurant SOP Compliance — Frontend Architecture
+# Restaurant SOP Compliance — System Architecture
 
-> **Status (15 Dec 2026)**
-> - The four-role frontend (Owner, Admin, Supervisor and Worker) is implemented across the two applications on mock data.
+> **Status (16 Dec 2026)**
+> - Stage A–C frontend functionality for Owner, Admin, Supervisor and Worker is implemented across two applications on mock data.
 > - Stage C1 reports, activity and CSV exports, and Stage C2 Owner/Admin profiles are implemented. The current gaps and placeholders are listed in §14.
 > - Sections tagged **[v1]** describe the original frontend baseline; **[v2]** identifies the approved architecture and is not, by itself, an implementation-status marker.
 >
-> **Scope: frontend only.**
-> - There is no backend, database, migration, real authentication or server infrastructure.
-> - Every rule here is *simulated* by app-local mock data and mock services, so that real REST APIs can replace them later.
-> - Simulated rules (permission checks, timestamps, geofencing) are **not security**. They show the behaviour the backend must enforce.
-> - Current implementation status is distinguished from the target architecture in §14.
+> **Backend status:** The V3 backend below is a consolidated proposal pending final review. No backend, database, migrations, real authentication or API has been implemented.
+> - Frontend rules currently run against app-local mock data and services; these simulations are not a security boundary.
+> - This document retains detailed frontend routes, mock models and business rules. See [backend_architecture.md](backend_architecture.md) for the full backend design and pending specifications.
 
 ---
+
+## V3 system architecture (backend proposed)
+
+The two existing frontends remain separate. Owner, Admin and Supervisor workflows stay in `owner-dashboard`; Worker workflows stay in the mobile-first `worker-app`. The proposed shared backend is a single deployable Fastify modular monolith, not a set of microservices.
+
+```mermaid
+flowchart TB
+  W[Worker app<br/>React + Vite] -->|Versioned REST API| API[Fastify backend<br/>Node.js + TypeScript]
+  D[Owner Dashboard<br/>Next.js] -->|Versioned REST API| API
+  API --> MOD[Backend modules<br/>auth, organization, outlets, worker assignments,<br/>SOPs, shifts, task generation, submissions,<br/>evidence, offline sync, Supervisor review,<br/>analytics, background jobs]
+  MOD --> ORM[Drizzle ORM]
+  ORM --> DB[(PostgreSQL<br/>central source of truth)]
+  API --> JOBS[pg-boss<br/>background jobs]
+  API --> EVIDENCE[Evidence service]
+  EVIDENCE --> STORE[(MinIO<br/>photo evidence)]
+  JOBS --> DB
+```
+
+**Proposed stack:** Node.js + TypeScript, Fastify, PostgreSQL, Drizzle ORM, pg-boss, MinIO and REST. These technologies and backend modules are proposed, not installed or implemented in this repository. The detailed responsibilities and specifications are in [backend_architecture.md](backend_architecture.md).
+
+### Principal data flows
+
+1. **Task generation:** backend jobs use outlet-local service dates, active SOP assignments and their pinned published versions, worker outlet-assignment history and shift eligibility. Generation is idempotent; eligible workers follow the finalized rule `generationCrew = onShift || crew`, with deterministic sorting by `employee_number`, then `worker_id`. Generated tasks retain their SOP snapshot.
+2. **Offline work and synchronization:** a completed offline submission remains device-local as `PENDING_SYNC`; the server must not count it as received or awaiting review. When synchronized, the server authenticates and validates the task, performs evidence preflight and upload using a server-derived storage key, then transactionally revalidates and commits submission/evidence records. Only after server receipt does the submission become `AWAITING_REVIEW`.
+3. **Supervisor review:** after a submission is committed, it is assigned through a concurrency-safe, per-outlet round-robin among eligible active Supervisors, or to that outlet's unassigned pool. Decisions and assignment history remain server-side.
+4. **Metrics:** dashboards and analytics use server-received records; device-only `PENDING_SYNC` work is not included as received work.
+
+`PENDING_SYNC` is a device-local state. `AWAITING_REVIEW` is a server-side state. They are intentionally distinct; the existing Worker UI label “Waiting for Sync” describes local work, not a backend review status.
+
+`PENDING_SYNC` is the V3 lifecycle term for device-local work; it does not replace the current Worker sync engine's internal `LOCAL → QUEUED → UPLOADING → SYNCED` states.
 
 ## 1. Applications
 
@@ -96,6 +124,8 @@ The Supervisor checklist and individual Worker detail routes are implemented. `/
 ---
 
 ## 4. Data model and relationships [v2]
+
+The following entities describe the existing frontend/mock model. The proposed backend additionally introduces organizations and tenant relationships for tenant-owned data; its conceptual entities are documented in [backend_architecture.md](backend_architecture.md). The current mock store still has one seeded organization and no organization identifier.
 
 ```mermaid
 erDiagram
@@ -459,23 +489,11 @@ Everything below lives in `data/` and is labelled as mock.
 
 ---
 
-## 12. Backend endpoints required later (not built)
+## 12. Backend integration direction
 
-| Area | Endpoints |
-|---|---|
-| Auth | `POST /auth/login`, `POST /auth/logout`, `POST /auth/change-password`, `GET /me`, `PATCH /me/profile` (Owner/Admin name, email and phone only) |
-| Admins (Owner) | `GET/POST /admins`, `PATCH /admins/:id`, `POST /admins/:id/status`, `PUT /outlets/:id/admin` (move / release, transactional), `GET /outlets/:id/admin-history` |
-| Users (Admin) | `GET/POST /workers`, `PATCH /workers/:id`, `POST /workers/:id/transfer`, `POST /workers/:id/status`, `GET/POST /supervisors`, `PATCH /supervisors/:id`, `POST /supervisors/:id/status`, `POST/DELETE /supervisors/:id/outlets/:outletId` |
-| SOPs | `GET/POST /sops`, `PATCH /sops/:id` (details), `PUT /sops/:id/draft`, `DELETE /sops/:id/draft`, `POST /sops/:id/publish`, `POST /sops/:id/archive`, `POST /sops/:id/restore`, `DELETE /sops/:id` (never published only), `GET /sops/:id/versions`, `GET/POST /sop-assignments`, `POST /sop-assignments/:id/end` (splits shared records), `POST /sop-assignments/:id/upgrade` |
-| Checklists | Scheduled daily checklist generation, `GET /checklists?outletId&date`, `GET /me/tasks` |
-| Submissions | `POST /submissions` (multipart, idempotent on `clientSubmissionId`; assigns the reviewer server-side), `GET /submissions?…` |
-| Reviews | `GET /me/review-queue`, `GET /me/review-history`, `GET /submissions/:id` (evidence, attempts, assignment history, allowed actions), `POST /submissions/:id/approve` (optional remark), `POST /submissions/:id/reject`, `GET /review-board` (Admin), `POST /review-assignments/reassign` (with expected-assignee check), `GET /outlets/:id/review-pool` |
-| Reports | `GET /reports/{compliance,outlets,admins,supervisors,workers,sops}?from&to&outletIds`, CSV export |
-| Activity | `GET /activity?…` |
+The backend is not implemented. Earlier endpoint sketches are not approved API contracts; V3 replaces them with proposed `/api/v1` route groups and requires a complete route-to-service contract before implementation. Request/response schemas, permissions, transaction boundaries and error codes remain subject to the specification process in [backend_architecture.md](backend_architecture.md) and its pending-items section.
 
-Every endpoint must authorise role, active status and outlet scope server-side (§8).
-
-None of these endpoints is implemented. `POST /workers/:id/transfer` is an intended Admin operation, not a Worker self-assignment API. Cross-app Worker/account/task synchronization requires a shared data/API contract and server-side authorization; no such integration currently exists.
+The target backend will provide server-side authorization, tenant-scoped persistence, task generation, submission/evidence handling, synchronization, Supervisor review and analytics. The current Worker App and Owner Dashboard still use separate mock stores and have no shared authorized assignment or operational-data API.
 
 ---
 
@@ -501,7 +519,9 @@ None of these endpoints is implemented. `POST /workers/:id/transfer` is an inten
 
 ---
 
-## 14. Delivery phases
+## 14. Frontend delivery phases and current status
+
+The phases below describe the existing frontend plan and status. Backend implementation is Stage D onward and follows the separate D1–D11 roadmap in [backend_architecture.md](backend_architecture.md).
 
 The project pauses for review after Phases 3, 5 and 7.
 

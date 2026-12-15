@@ -1,30 +1,37 @@
-# Restaurant SOP Compliance — Frontend
+# Restaurant SOP Compliance App
 
-Two frontend-only apps that demonstrate the full daily-SOP workflow with mock data.
-There is **no backend, database or real authentication**. Every data call goes through a
-`services/` module that currently resolves against mock data, so a REST API can replace it later
-without rewriting the UI.
+A role-based app for daily restaurant SOP checklists, photo evidence, Supervisor review and compliance reporting. The current product is a **frontend-only demonstration**: Owner, Admin and Supervisor use `owner-dashboard/`, while Workers use the separate `worker-app/`. Both applications currently use independent mock data and local storage.
 
-See **[ARCHITECTURE.md](ARCHITECTURE.md)** for routes, component structure, data model, state
-management, and how photo capture and the offline sync simulation work.
+## Documentation
 
-| App | Stack | Dev URL |
-|---|---|---|
-| [`worker-app/`](worker-app) | React + Vite + TypeScript + Tailwind v4 + React Router + Lucide | http://localhost:5180 |
-| [`owner-dashboard/`](owner-dashboard) | Next.js (App Router) + TypeScript + Tailwind v4 + Lucide | http://localhost:3100 |
+- [System architecture](ARCHITECTURE.md) — current frontend structure and high-level V3 system architecture.
+- [V3 backend architecture](backend_architecture.md) — complete proposed backend design, finalized decisions and technical specifications still pending approval.
 
-## Running
+## Applications
 
-```bash
-cd worker-app && npm install && npm run dev
-cd owner-dashboard && npm install && npm run dev
-```
+| App | Stack | Roles | Development URL |
+|---|---|---|---|
+| [`worker-app/`](worker-app) | React, Vite, TypeScript, Tailwind v4, React Router | Worker | http://localhost:5180 |
+| [`owner-dashboard/`](owner-dashboard) | Next.js App Router, TypeScript, Tailwind v4 | Owner, Admin, Supervisor | http://localhost:3100 |
 
-`npm run build` type-checks and builds each app.
+Admin and Supervisor do not have separate frontend applications; their workflows are part of `owner-dashboard/`.
 
-## Worker app
+## Implemented frontend capabilities
 
-Demo accounts (password `1234`):
+These features run on mock data and are not backed by a shared server:
+
+- **Worker:** assigned task list and details, in-app camera capture, submission history, rejected-task resubmission and a local offline/sync demonstration.
+- **Owner:** organization-wide mock overview and outlet performance; outlet and Admin management; reports, activity, CSV export and profile.
+- **Admin:** assigned-outlet management; Worker and Supervisor management; SOP template editing/versioning and outlet assignments; review assignment, reports, activity, CSV export and profile.
+- **Supervisor:** assigned-outlet review queue and approval/rejection; checklist and Worker inspection, history and performance views.
+
+The management application persists mock changes in its browser-side store. The Worker App has its own local store. A Worker submission or an Admin-side assignment change does not synchronize between the applications.
+
+Management data and changes (including SOP and review mock data) are held in the browser-side store. To reset the management demo, clear site data for `localhost:3100`.
+
+### Worker demo accounts
+
+Password for each account: `1234`.
 
 | Employee ID | Name | Outlet | Shift |
 |---|---|---|---|
@@ -32,48 +39,91 @@ Demo accounts (password `1234`):
 | EMP-1063 | Priya Nair | Tandoor Tales – Koramangala | Morning (Start of Day) |
 | EMP-1127 | Imran Qureshi | Biryani Junction – Banjara Hills | Evening (End of Day) |
 
-Each account starts with one approved, one pending-review and one rejected task, so every
-status is visible immediately.
+Each account starts with one approved, one pending-review and one rejected task so the task states can be explored immediately.
 
-**Camera.** Photos can only be taken with the in-app camera (`getUserMedia`). There is no file
-picker or gallery fallback. Browsers only allow the camera on `https://` or `localhost`. To test
-on a phone over Wi-Fi, serve the dev server over HTTPS (for example with a tunnel) or use
-Chrome's "Insecure origins treated as secure" flag for your LAN address. Otherwise the app shows
-the "Camera needs a secure connection" error on purpose.
+**Camera:** photos are captured using the in-app camera (`getUserMedia`); there is no file-picker or gallery fallback. Browsers require `https://` or `localhost` for camera access. For phone testing over Wi-Fi, use HTTPS (for example, a tunnel) or Chrome's “Insecure origins treated as secure” flag for the LAN address.
 
-**Offline.** Open the menu (☰), then turn on **Simulate offline**. New submissions are saved on the
-device as *Waiting for Sync*, the header shows how many are waiting, and they survive a page
-refresh. Turn it off (or regain real connectivity) and they upload automatically.
+**Offline demonstration:** open the menu (☰) and enable **Simulate offline**. New submissions are stored locally as *Waiting for Sync* and survive a page refresh. When connectivity returns or simulation is disabled, the mock upload flow runs. This does not upload data to a backend.
 
-**Simulated values.** GPS, distance and the geofence result are simulated and labelled that way
-in the UI. Real enforcement, along with trusted timestamps, belongs to the backend.
+**Simulated values:** GPS, distance, geofence outcomes and device capture times are mock/device-reported values. They are not trusted evidence or server-enforced checks.
 
-## Owner dashboard
+### Compliance metrics
 
-* **Overview**: summary cards, plus the outlet performance table with search, date, outlet and
-  compliance-status filters and a sort option. Click a row to open that outlet.
-* **Outlet**: header stats, the **Workers** button, and Start of Day / End of Day SOP template
-  management (add, edit, delete with confirmation, photo-required flag, deadline). Each edit
-  creates a new template version. Checklists that were already generated are not changed.
-* **Workers**: search and status filter. Click a worker to open their profile.
-* **Worker profile**: progress, plus each task's status, submission time and review. Click a
-  submitted task to inspect its photo, metadata and attempt history, and to approve or reject
-  it with a reason.
+The frontend metric definitions are in `owner-dashboard/utils/compliance.ts`:
 
-Metric definitions live in `owner-dashboard/utils/compliance.ts`:
+- **Compliance:** approved on-time tasks ÷ tasks due × 100.
+- **Risk bands:** On track ≥ 85%, Needs attention ≥ 65%, Critical < 65%; N/A when no tasks are due.
+- **Overdue:** a separate flag based on the task deadline and qualifying submission/review state; it is not itself a workflow status.
 
-* **Compliance** = tasks done (submitted and not rejected) ÷ tasks due so far.
-  On track ≥ 85%, Needs attention ≥ 65%, otherwise Critical.
-* **Completed** = approved.
-* **Overdue** = deadline passed and nothing submitted.
+The mock calculations demonstrate business rules. Backend analytics must use server-received records and follow the V3 specification.
 
-SOP edits and review decisions are kept in `localStorage`. To reset them, clear the site data
-for `localhost:3100`.
+## Proposed backend (not implemented)
 
-## Known limits (by design, for now)
+The consolidated V3 proposal, pending final review, describes a shared REST backend using:
 
-* The two apps keep separate mock state. A photo taken in the worker app does not appear in the
-  dashboard until a shared backend exists.
-* "Waiting for sync" in the dashboard assumes the phone sends a small "captured" signal before the
-  photo uploads. That is a backend design decision still to be made.
-* Approve and reject in the worker profile were added so the rejection-reason flow has a source.
+| Layer | Proposed technology |
+|---|---|
+| Runtime and language | Node.js + TypeScript |
+| HTTP API | Fastify |
+| Central database | PostgreSQL |
+| ORM and migrations | Drizzle ORM |
+| Background jobs | pg-boss |
+| Evidence storage | MinIO |
+
+The target is a modular monolith and PostgreSQL is intended to become the central source of truth. **No backend modules, API, database, migrations or backend setup commands exist in this repository yet.** The V3 document distinguishes finalized architecture decisions from proposed implementation details and specifications still requiring approval.
+
+## Repository structure
+
+```text
+.
+├── README.md
+├── ARCHITECTURE.md
+├── backend_architecture.md       # V3 proposal; backend not implemented
+├── .gitignore
+├── .claude/                      # Repository tooling/configuration
+├── owner-dashboard/
+│   ├── app/                      # Next.js routes
+│   ├── components/
+│   ├── config/
+│   ├── data/                     # Mock data
+│   ├── features/
+│   ├── hooks/
+│   ├── services/                 # Mock services and business rules
+│   ├── tests/
+│   ├── types/
+│   ├── utils/
+│   └── package.json
+├── worker-app/
+│   ├── src/                      # React/Vite application
+│   ├── tests/
+│   └── package.json
+```
+
+There is currently no backend project directory.
+
+## Development setup
+
+Run each app from its own directory. Install its dependencies, then start the development server:
+
+```powershell
+cd worker-app
+npm install
+npm run dev
+```
+
+```powershell
+cd owner-dashboard
+npm install
+npm run dev
+```
+
+Both apps define `npm run typecheck`, `npm test` and `npm run build`. The Worker build runs TypeScript and Vite; the Owner Dashboard build runs Next.js. These commands apply to the respective app directory. No backend install or run command is available yet.
+
+## Current limitations
+
+- The frontends have separate mock stores, authentication flows and local state; there is no shared persistence or authorized assignment API.
+- Worker uploads are simulated. The dashboard cannot see local-only submissions, and `PENDING_SYNC` must not be treated as server-side `AWAITING_REVIEW`.
+- Frontend permission checks are demonstrations, not a security boundary. Server-side authentication, authorization and tenant isolation require the backend.
+- The mock model has one seeded organization and no tenant identifier, so cross-organization isolation cannot be demonstrated.
+- Worker-facing assignment actions, real upload/idempotency, server-generated tasks and production evidence storage are not implemented.
+- Management mock changes are stored in the browser. To reset them, clear site data for `localhost:3100`.
