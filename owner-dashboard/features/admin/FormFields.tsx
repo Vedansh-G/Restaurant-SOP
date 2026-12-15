@@ -15,6 +15,7 @@ export function TextField({
   placeholder,
   autoComplete,
   maxLength = 120,
+  required = false,
 }: {
   label: string;
   value: string;
@@ -24,11 +25,12 @@ export function TextField({
   placeholder?: string;
   autoComplete?: string;
   maxLength?: number;
+  required?: boolean;
 }) {
   return (
     <label className="block text-sm">
       <span className="font-medium">{label}</span>
-      <input type={type} value={value} placeholder={placeholder} autoComplete={autoComplete} maxLength={maxLength} onChange={(e) => onChange(e.target.value)} className={INPUT} />
+      <input type={type} value={value} placeholder={placeholder} autoComplete={autoComplete} maxLength={maxLength} required={required} onChange={(e) => onChange(e.target.value)} className={INPUT} />
       {hint && <span className="mt-1 block text-xs text-ink-muted">{hint}</span>}
     </label>
   );

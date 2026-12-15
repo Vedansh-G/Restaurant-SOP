@@ -29,6 +29,7 @@ const MATRIX: Record<Capability, Role[]> = {
   'activity.view': ['OWNER', 'ADMIN'],
   'tasks.submit': ['WORKER'],
   'profile.view': ['OWNER', 'ADMIN', 'SUPERVISOR', 'WORKER'],
+  'profile.edit': ['OWNER', 'ADMIN'],
 };
 
 describe('permission matrix', () => {

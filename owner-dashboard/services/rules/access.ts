@@ -28,7 +28,8 @@ export type Capability =
   | 'reports.view'
   | 'activity.view'
   | 'tasks.submit'
-  | 'profile.view';
+  | 'profile.view'
+  | 'profile.edit';
 
 export const CAPABILITIES: Record<Role, readonly Capability[]> = {
   OWNER: [
@@ -45,6 +46,7 @@ export const CAPABILITIES: Record<Role, readonly Capability[]> = {
     'reports.view',
     'activity.view',
     'profile.view',
+    'profile.edit',
   ],
   ADMIN: [
     'outlets.view',
@@ -62,6 +64,7 @@ export const CAPABILITIES: Record<Role, readonly Capability[]> = {
     'reports.view',
     'activity.view',
     'profile.view',
+    'profile.edit',
   ],
   SUPERVISOR: [
     'outlets.view',

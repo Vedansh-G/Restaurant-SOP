@@ -15,6 +15,7 @@ import { createWorker, setWorkerStatus, transferWorker, updateWorker, type Worke
 import { authorize, type Capability, type Resource } from '../rules/access';
 import { createAdmin, updateAdmin, type AdminProfileInput } from '../rules/admins';
 import { assignOutletsToAdmin, releaseOutlet, setAdminStatus } from '../rules/outletOwnership';
+import { updateOwnProfile } from '../rules/profiles';
 import { decideReview, reassignReviews, type ReassignItem } from '../rules/reviewRotation';
 import { assignSop, publishSop } from '../rules/sopVersioning';
 import { addSupervisorToOutlet, createSupervisor, removeSupervisorFromOutlet, setSupervisorStatus, updateSupervisor, type SupervisorInput } from '../rules/supervisors';
@@ -28,6 +29,7 @@ import type { OrgState } from '../rules/state';
 export type Command =
   | { type: 'CREATE_ADMIN'; adminId: string; input: AdminProfileInput }
   | { type: 'UPDATE_ADMIN'; adminId: string; input: AdminProfileInput }
+  | { type: 'UPDATE_OWN_PROFILE'; input: AdminProfileInput }
   | { type: 'ASSIGN_OUTLETS'; adminId: string; outletIds: string[]; expectedHolders?: Record<string, string | null> }
   | { type: 'RELEASE_OUTLET'; outletId: string }
   | { type: 'SET_ADMIN_STATUS'; adminId: string; active: boolean }
@@ -61,6 +63,8 @@ function gate(cmd: Command): [Capability, Resource] {
       return ['admins.manage', {}];
     case 'UPDATE_ADMIN':
       return ['admins.manage', { userId: cmd.adminId }];
+    case 'UPDATE_OWN_PROFILE':
+      return ['profile.edit', {}];
     case 'ASSIGN_OUTLETS':
       return ['outlets.assignAdmin', { userId: cmd.adminId }];
     case 'RELEASE_OUTLET':
@@ -115,6 +119,9 @@ export function applyCommand(state: OrgState, actorId: string, cmd: Command, at:
       return;
     case 'UPDATE_ADMIN':
       updateAdmin(state, { actor, adminId: cmd.adminId, input: cmd.input, at });
+      return;
+    case 'UPDATE_OWN_PROFILE':
+      updateOwnProfile(state, { actor, input: cmd.input });
       return;
     case 'ASSIGN_OUTLETS':
       assignOutletsToAdmin(state, { actor, adminId: cmd.adminId, outletIds: cmd.outletIds, expectedHolders: cmd.expectedHolders, at });

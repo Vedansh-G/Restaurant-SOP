@@ -58,6 +58,7 @@ export async function getOverview(actorId: string, range: DateRange, outletId?: 
 
   const people = [...state.users.values()];
   const admins = people.filter((u) => u.role === 'ADMIN').map((u) => u.id);
+  const scopedAdmins = outletId ? admins.filter((id) => outlets.some((outlet) => outlet.admin?.id === id)) : admins;
   const supervisorIds = people
     .filter((u) => u.role === 'SUPERVISOR' && state.supervisorOutlets.some((l) => l.supervisorId === u.id && l.until === null && scopeSet.has(l.outletId)))
     .map((u) => u.id);
@@ -68,7 +69,11 @@ export async function getOverview(actorId: string, range: DateRange, outletId?: 
     counts: {
       outlets: scope.length,
       unassignedOutlets: outlets.filter((o) => !o.admin).length,
-      admins: people.filter((u) => u.role === 'ADMIN' && u.status === 'ACTIVE').length,
+      admins: hasCapability(actor.role, 'admins.view')
+        ? outletId
+          ? scopedAdmins.filter((id) => state.users.get(id)?.status === 'ACTIVE').length
+          : people.filter((u) => u.role === 'ADMIN' && u.status === 'ACTIVE').length
+        : 0,
       supervisors: supervisorIds.filter((id) => state.users.get(id)!.status === 'ACTIVE').length,
       workers: people.filter((u) => u.role === 'WORKER' && u.status === 'ACTIVE' && scopeSet.has(u.outletId)).length,
     },
@@ -78,7 +83,7 @@ export async function getOverview(actorId: string, range: DateRange, outletId?: 
     pending: pendingCounts(open, now),
     trend: complianceTrend(allRows.filter((r) => inRange(tRange, r.task.date)), tRange),
     outlets,
-    admins: hasCapability(actor.role, 'admins.view') ? adminPerformance(state, admins, outlets) : [],
+    admins: hasCapability(actor.role, 'admins.view') ? adminPerformance(state, scopedAdmins, outlets) : [],
     supervisors: supervisorPerformance(state, supervisorIds, range, now, actor.role === 'OWNER' && !outletId ? null : scopeSet),
   };
 }

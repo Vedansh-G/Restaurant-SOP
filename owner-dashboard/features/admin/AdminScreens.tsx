@@ -1,6 +1,6 @@
 'use client';
 
-import { ClipboardCheck, Inbox, Shuffle } from 'lucide-react';
+import { ClipboardCheck, Download, Inbox, Shuffle } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useMemo, useState } from 'react';
@@ -22,6 +22,8 @@ import { CompliancePct, KpiGrid, MockDataNote, PersonCell, QueryView } from '@/f
 import { SubmissionStateBadge } from '@/features/org/OrgTables';
 import { useOrgLinks } from '@/features/org/useOrgLinks';
 import { DateRangeFilter } from '@/features/reports/DateRangeFilter';
+import { downloadCsvFile } from '@/utils/csv';
+import { buildComplianceReportCsv } from '@/features/reports/reportCsv';
 import { messageOf, SubmissionDetailDrawer } from '@/features/reviews/SubmissionReview';
 import { useActorId, useOrgQuery } from '@/hooks/useOrgQuery';
 import { useReportRange } from '@/hooks/useReportRange';
@@ -58,8 +60,8 @@ function useOutletParam(): [string, (id: string) => void] {
   ];
 }
 
-function OutletPicker({ outlets, value, onChange }: { outlets: OutletRef[]; value: string; onChange(id: string): void }) {
-  return <Select value={value} onChange={onChange} label="Outlet" className="w-full sm:w-64" options={[{ value: 'ALL', label: 'All my outlets' }, ...outlets.map((o) => ({ value: o.id, label: `${o.name} – ${o.area}` }))]} />;
+function OutletPicker({ outlets, value, onChange, allLabel = 'All my outlets' }: { outlets: OutletRef[]; value: string; onChange(id: string): void; allLabel?: string }) {
+  return <Select value={value} onChange={onChange} label="Outlet" className="w-full sm:w-64" options={[{ value: 'ALL', label: allLabel }, ...outlets.map((o) => ({ value: o.id, label: `${o.name} – ${o.area}` }))]} />;
 }
 
 function useMyOutlets() {
@@ -370,18 +372,28 @@ function DecidedBoard({ d, outlet }: { d: ReviewBoard; outlet: string }) {
 // ---------- reports ----------
 
 export function AdminReportsScreen() {
+  return <ReportsScreen role="ADMIN" />;
+}
+
+export function OwnerReportsScreen() {
+  return <ReportsScreen role="OWNER" />;
+}
+
+function ReportsScreen({ role }: { role: 'OWNER' | 'ADMIN' }) {
   const { range, withRange } = useReportRange();
   const [outlet, setOutlet] = useOutletParam();
   const mine = useMyOutlets();
   const q = useOrgQuery((actor) => getComplianceReport(actor, range, outlet === 'ALL' ? undefined : outlet), [range.from, range.to, outlet]);
+  const isOwner = role === 'OWNER';
+  const filename = `restaurant-sop-${role.toLowerCase()}-compliance-${range.from}-to-${range.to}.csv`;
   return (
     <div className="space-y-6">
       <PageHeader
-        title="Reports"
-        subtitle={`Compliance at ${outlet === 'ALL' ? 'your outlets' : (mine.data?.find((o) => o.id === outlet)?.name ?? 'the outlet')} · ${rangeLabel(range)}`}
+        title={isOwner ? 'Reports & Analytics' : 'Reports'}
+        subtitle={`${isOwner ? 'Compliance across the organisation' : `Compliance at ${outlet === 'ALL' ? 'your outlets' : (mine.data?.find((o) => o.id === outlet)?.name ?? 'the outlet')}`} · ${rangeLabel(range)}`}
         actions={
           <div className="flex flex-col gap-2 sm:flex-row">
-            {mine.data && <OutletPicker outlets={mine.data} value={outlet} onChange={setOutlet} />}
+            {mine.data && <OutletPicker outlets={mine.data} value={outlet} onChange={setOutlet} allLabel={isOwner ? 'All outlets' : 'All my outlets'} />}
             <DateRangeFilter />
           </div>
         }
@@ -389,6 +401,14 @@ export function AdminReportsScreen() {
       <QueryView state={q}>
         {(d) => (
           <div className="space-y-6">
+            <div className="flex justify-end">
+              <Button
+                icon={<Download className="h-4 w-4" />}
+                onClick={() => downloadCsvFile(filename, buildComplianceReportCsv(d, role))}
+              >
+                Export CSV
+              </Button>
+            </div>
             <OverviewBody d={d} withRange={withRange} />
             <ComplianceBreakdown d={d} />
           </div>
@@ -429,20 +449,34 @@ export function ComplianceBreakdown({ d }: { d: ComplianceReport }) {
 // ---------- activity ----------
 
 export function AdminActivityScreen() {
+  return <ActivityScreen role="ADMIN" />;
+}
+
+export function OwnerActivityScreen() {
+  return <ActivityScreen role="OWNER" />;
+}
+
+function ActivityScreen({ role }: { role: 'OWNER' | 'ADMIN' }) {
   const { range } = useReportRange();
   const [outlet, setOutlet] = useOutletParam();
   const [mineOnly, setMineOnly] = useState<'ALL' | 'MINE'>('ALL');
+  const [limit, setLimit] = useState(300);
   const mine = useMyOutlets();
   const links = useOrgLinks();
+  const isOwner = role === 'OWNER';
   const q = useOrgQuery(
-    (actor) => listActivity(actor, { from: range.from, to: range.to, mineOnly: mineOnly === 'MINE', outletId: outlet === 'ALL' ? undefined : outlet, limit: 300 }),
-    [range.from, range.to, outlet, mineOnly],
+    (actor) => listActivity(actor, { from: range.from, to: range.to, mineOnly: mineOnly === 'MINE', outletId: outlet === 'ALL' ? undefined : outlet, limit }),
+    [range.from, range.to, outlet, mineOnly, limit],
   );
   return (
     <div className="space-y-6">
-      <PageHeader title="Activity" subtitle={`Your actions and changes at your outlets · ${rangeLabel(range)}`} actions={<DateRangeFilter />} />
+      <PageHeader
+        title={isOwner ? 'Activity Logs' : 'Activity'}
+        subtitle={`${isOwner ? 'Organisation-wide activity' : 'Your actions and changes at your outlets'} · ${rangeLabel(range)}`}
+        actions={<DateRangeFilter />}
+      />
       <div className="flex flex-col gap-2 sm:flex-row">
-        {mine.data && <OutletPicker outlets={mine.data} value={outlet} onChange={setOutlet} />}
+        {mine.data && <OutletPicker outlets={mine.data} value={outlet} onChange={setOutlet} allLabel={isOwner ? 'All outlets' : 'All my outlets'} />}
         <Select<'ALL' | 'MINE'> value={mineOnly} onChange={setMineOnly} label="Who" className="w-full sm:w-48" options={[{ value: 'ALL', label: 'Everyone' }, { value: 'MINE', label: 'Only my actions' }]} />
       </div>
       <QueryView state={q}>
@@ -469,6 +503,13 @@ export function AdminActivityScreen() {
                   </li>
                 ))}
               </ol>
+            )}
+            {d.entries.length < d.total && (
+              <div className="flex justify-center border-t border-line p-4">
+                <Button variant="secondary" onClick={() => setLimit((current) => current + 300)}>
+                  Load older activity
+                </Button>
+              </div>
             )}
           </Panel>
         )}
