@@ -1,13 +1,13 @@
 # Restaurant SOP Compliance App — V3 Backend Architecture
 
-**Status:** Consolidated V3 architecture proposal; pending final review
+**Status:** Consolidated V3 architecture proposal; pending final review. The authentication and session decisions in §4.1 have been approved.
 **Scope:** Backend implementation, Stage D onward
 **Architecture principle:** Preserve the existing Stage A–C frontend work and business rules. Introduce the backend incrementally, with no unnecessary frontend redesign.
 
 > This document describes the proposed backend, not implemented functionality. The repository currently contains the two frontend applications and their mock services; it has no backend, PostgreSQL database, API or migrations.
 >
 > **Decision status**
-> - **Finalized within this proposal:** the six major blocker solutions (§5), eight technical blocker solutions (§6), and decisions that must not be silently changed (§14).
+> - **Approved/finalized decisions:** the authentication and session design in §4.1, the six major blocker solutions (§5), eight technical blocker solutions (§6), and decisions that must not be silently changed (§14).
 > - **Proposed implementation details:** technology stack, modular-monolith modules, conceptual entities, route groups, roadmap and integration approach. Route groups are not endpoint contracts.
 > - **Pending technical specification:** the items in §15 must be clarified and reviewed before the corresponding implementation begins.
 
@@ -70,7 +70,7 @@ This gives us:
 - Less infrastructure complexity.
 - Room to extract services later if actual scale requires it.
 
-**Important:** Do not independently replace these technologies or introduce Redis, Kafka, separate microservices or another database without an explicit architecture review.
+**Important:** Do not independently replace these technologies or introduce Redis, Kafka, separate microservices or another database without an explicit architecture review. Redis is not approved; if rate-limit coordination is needed across API instances, use PostgreSQL-backed coordination.
 
 ---
 
@@ -141,25 +141,96 @@ Evidence storage has a separate storage service responsible for object upload, r
 
 ### 4.1 Authentication and authorization
 
-Responsibilities:
-- User authentication.
-- Password handling.
-- Session/token lifecycle.
-- Role-based access control.
-- Organization-scoped authorization.
-- Protected API routes.
+The authentication and session decisions below are approved. Authentication remains one backend system for all four roles; the two frontends retain separate authentication adapters and screens.
 
-Roles:
-- Owner
-- Admin
-- Supervisor
-- Worker
+#### Identity and organization context
 
-Authorization must be enforced on the server. Hiding frontend pages or buttons is not security.
+- Maintain one canonical user identity per person, with a server-owned role and account status.
+- Initially, each user belongs to exactly one organization. Multi-organization membership is deferred.
+- Resolve organization context from the authenticated user's stored organization relationship. Do not accept client-supplied organization, user or role values as proof of identity or authorization.
+- Login identifiers must resolve to one canonical user. The exact uniqueness and collision policy for email and Employee ID across organizations remains a technical specification item in §15.
 
-A user must never access another organization's data merely by changing an ID in an API request.
+#### Login
 
-The precise authentication mechanism, token lifecycle, refresh strategy and password-reset flow must be specified in the API/security design before implementation.
+- Worker login uses Employee ID or email plus password.
+- Owner, Admin and Supervisor login uses email plus password.
+- The backend, not the client, determines the user's role and active status.
+- Invalid credentials and inactive accounts receive generic authentication failures; responses must not reveal whether an account exists or is inactive.
+- Do not allow a client to select a role. Each frontend may enforce its expected role for navigation, but the backend authorizes from the canonical user record.
+
+#### Access tokens
+
+Use signed JWT access tokens with a **10-minute expiry**. Required claims:
+
+| Claim | Meaning |
+|---|---|
+| `sub` | Canonical user ID |
+| `sid` | Server-side session ID |
+| `iss` | Issuer |
+| `aud` | Intended API audience |
+| `iat` | Issued-at time |
+| `exp` | Expiry time |
+| `jti` | Unique token ID |
+
+Outlet permissions must not be authoritative token claims. Each request must validate the token and session, then check the user's current account status, organization and permissions against server-side records. Do not rely on stale role or outlet scope embedded in a token.
+
+#### Refresh tokens and sessions
+
+- Generate cryptographically random, opaque refresh tokens and store only their hashes in PostgreSQL.
+- Rotate the refresh token on every successful refresh.
+- Detect reuse of a rotated token and revoke the affected token family.
+- Maintain separate sessions per device.
+- Enforce these approved expiry limits:
+
+| Client | Idle expiry | Absolute expiry |
+|---|---:|---:|
+| Management browser | 12 hours | 7 days |
+| Worker app | 7 days | 30 days |
+
+- Logout revokes the current server-side session.
+- Pending Worker submissions survive session expiry. The Worker must reauthenticate before synchronizing them; expiry must not delete the local outbox.
+
+#### Frontend credential handling
+
+- Keep separate authentication adapters for `worker-app` and `owner-dashboard`, both using the shared Fastify backend.
+- In browser clients, keep access tokens in memory and use `Secure`, `HttpOnly` cookies for refresh tokens. Authentication tokens must not be stored in `localStorage`.
+- Keep offline task and outbox storage separate from authentication credentials.
+- Protect cookie-authenticated operations with CSRF defenses. Use explicit CORS origins; do not combine credentialed CORS with a wildcard origin. Prefer same-site deployment where feasible.
+- Connect the frontends directly to Fastify initially.
+- For a future React Native Worker app, store refresh credentials in OS-backed Keychain/Keystore storage and keep access tokens in memory.
+
+#### Password management
+
+- Hash passwords with Argon2id; never store or log plaintext passwords.
+- Require at least 12 characters, allow long passphrases and a generous maximum length, do not require arbitrary periodic password changes, and check passwords against commonly compromised passwords.
+- Password changes require verification of the current password.
+- Password reset uses a single-use, cryptographically random, short-lived token delivered to a verified email address. Store only its hash.
+- Revoke all active sessions after a successful password reset.
+- Mandatory MFA is deferred; the architecture should remain extensible to it.
+
+Exact Argon2id parameters, the maximum password length, compromised-password checking method, reset-token lifetime and email delivery configuration remain technical specifications in §15.
+
+#### Authorization and tenant isolation
+
+- Enforce authorization on every server request. Hiding frontend pages or buttons is not security.
+- Owner access is limited to all outlets in their organization.
+- Admin access is limited to outlets currently and exclusively assigned to that Admin. No outlet may have overlapping active Admin assignments.
+- Supervisor access is limited to outlets currently assigned to that Supervisor.
+- Worker access is limited to their own tasks and submissions.
+- Preserve Worker assignment history: existing tasks from a previous outlet remain eligible for legitimate offline synchronization after a transfer; new tasks follow the current assignment.
+- Never trust client-supplied user IDs, roles or outlet IDs to establish authority. Derive the authenticated user and organization from the validated session, and validate every requested resource against current server-side scope.
+- Preserve the other V3 authorization invariants, including server-controlled Worker assignment, per-outlet Supervisor review assignment, and the existing Admin/Owner permissions.
+
+#### Rate limiting and security events
+
+- Rate-limit by source IP and normalized account identifier.
+- Use progressive delays rather than permanent account lockouts. Return generic authentication failures and HTTP `429` when rate limited.
+- Never log passwords, access or refresh tokens, reset secrets or other authentication secrets.
+- If multiple API instances require shared rate-limit coordination, use PostgreSQL-backed state. Do not add Redis.
+
+#### Authentication tests
+
+Cover valid and invalid login for each role and identifier type; inactive-account denial and generic errors; current-role and current-scope authorization; cross-organization and cross-outlet attempts; password change and reset; reset-triggered session revocation; session expiry and logout; refresh rotation, replay detection and family revocation; separate device sessions; rate limiting and `429`; CSRF/CORS configuration; and offline Worker submissions surviving expiry and requiring reauthentication before synchronization.
 
 ### 4.2 Organization management
 
@@ -614,6 +685,11 @@ The following is the conceptual data model. It is not yet the final SQL schema.
 |---|---|
 | organizations | Tenant/company records |
 | users | Login identities and roles |
+| User password credential data | Argon2id password hash associated with a canonical user; whether this is embedded in `users` or separately stored is a schema decision |
+| Authentication session records | Per-device sessions, session expiry and revocation state |
+| Refresh-token records | Hashes of opaque refresh tokens and rotation/reuse state associated with a session |
+| Password-reset token records | Hashed, single-use, short-lived reset tokens |
+| Rate-limit coordination state | PostgreSQL-backed coordination only if required for multiple API instances |
 | outlets | Restaurant locations and timezones |
 | admin_outlet_assignments | Exclusive Admin-to-outlet ownership |
 | workers | Worker profiles |
@@ -633,6 +709,8 @@ The following is the conceptual data model. It is not yet the final SQL schema.
 | reviews | Supervisor review records |
 | idempotency_records | Request identity and retry handling, if separate from submissions |
 | background_job_metadata | Application-level job tracking where required |
+
+Each canonical user belongs to exactly one organization initially. Multi-organization membership is deferred. The exact relational representation of that membership, and whether the conceptual authentication records above are separate tables or fields/records in other tables, must be determined during schema design; this table is not a migration plan.
 
 ### Important data integrity principles
 
@@ -687,6 +765,7 @@ Use correct HTTP status codes, including:
 - `403` – Unauthorized.
 - `404` – Resource not found or intentionally concealed.
 - `409` – Conflict or idempotency mismatch.
+- `429` – Rate limit exceeded.
 - `422` – Semantically invalid input.
 - `500` – Unexpected server error.
 
@@ -754,6 +833,8 @@ Supervisor reviews
 - No cleanup deletion of evidence that has been attached.
 - No silent mutation of historical task or SOP snapshots.
 
+Pending Worker submissions remain in the device-local outbox across authentication expiry. Reauthentication is required before synchronization resumes; expiry must not discard queued work. The server validates the reauthenticated Worker against the original task and historical assignment when accepting a legitimate submission after an outlet transfer. The state remains `PENDING_SYNC` until the server commits receipt, after which it becomes `AWAITING_REVIEW`.
+
 ---
 
 # 10. Security and tenant isolation
@@ -767,6 +848,14 @@ Every request must establish the authenticated user's organization context.
 Every service and repository query must enforce the appropriate organization boundary.
 
 Never trust organization IDs, worker IDs, outlet IDs or roles supplied by the client without validating their relationship to the authenticated user.
+
+### Authentication, sessions and browser security
+
+- Use the approved identity, JWT, refresh-token and session rules in §4.1. Validate the session and current account permissions server-side on every request.
+- Use in-memory browser access tokens and `Secure`, `HttpOnly` refresh-token cookies; do not persist authentication tokens in `localStorage`.
+- Protect cookie-authenticated operations against CSRF and configure explicit allowed CORS origins. Prefer same-site frontend/backend deployment where feasible.
+- Keep Worker offline task and outbox storage separate from credentials. A future React Native client uses OS-backed Keychain/Keystore storage.
+- Apply the approved password policy and rate limits. Return generic authentication failures, use HTTP `429` for throttling, and never log passwords, tokens or reset secrets.
 
 ### Database access
 
@@ -883,6 +972,21 @@ Every stage must include tests before it is considered complete.
 - Correct API status codes.
 - Error response consistency.
 
+### Authentication and session tests
+
+- Worker login using Employee ID and email; management login using email.
+- Generic failure behavior for invalid credentials and inactive users, without account-enumeration clues.
+- Identity-to-organization resolution and rejection of cross-organization resource access, including requests that alter client-provided IDs.
+- Current role, account status and outlet permissions enforced from server-side records rather than token or request-supplied permissions.
+- Required JWT claims, ten-minute expiry, session validation and denial after logout or expiry.
+- Separate device sessions; refresh rotation; replay detection revoking the affected token family.
+- Management and Worker idle/absolute expiry limits.
+- Password hashing and policy, current-password verification, single-use reset tokens, and revocation of all active sessions after a successful reset.
+- Rate limiting by source IP and normalized identifier, progressive delays, HTTP `429`, and no permanent account lockout.
+- CSRF protection for cookie-authenticated operations and explicit CORS origin behavior.
+- Authentication secrets are absent from logs.
+- Pending Worker outbox records survive expiry and cannot synchronize until reauthentication; synchronization still respects historical task/assignment authorization.
+
 ### Business-rule tests
 
 - Exclusive Admin outlet assignments.
@@ -921,7 +1025,7 @@ A stage is complete only when its acceptance criteria and relevant regression te
 
 # 14. Decisions that must not be silently changed
 
-The following decisions are part of the finalized V3 design:
+The following are approved authentication/session decisions or finalized V3 decisions. Approval of these items does not mean every remaining V3 implementation detail has been approved.
 
 1. Keep two separate frontends.
 2. Keep Admin and Supervisor inside the Owner Dashboard.
@@ -943,6 +1047,18 @@ The following decisions are part of the finalized V3 design:
 18. Validate image format, decoding, dimensions and pixel limits.
 19. Evaluate RLS with connection-pooling safety.
 20. Defer AI photo relevance until after core backend delivery.
+21. Use one canonical user identity with exactly one organization per user initially; defer multi-organization membership.
+22. Use Worker Employee ID or email login and management email login; the backend determines role and account status and returns generic authentication failures.
+23. Use ten-minute JWT access tokens with `sub`, `sid`, `iss`, `aud`, `iat`, `exp` and `jti`; outlet permissions are never authoritative token claims.
+24. Use cryptographically random opaque refresh tokens, store only hashes in PostgreSQL, rotate on every refresh, detect reuse and revoke the affected token family.
+25. Maintain per-device sessions with 12-hour idle / 7-day absolute Management expiry and 7-day idle / 30-day absolute Worker expiry. Logout revokes the current session.
+26. Keep browser access tokens in memory and refresh tokens in `Secure`, `HttpOnly` cookies; never store authentication tokens in `localStorage`. Keep offline outbox data separate from credentials.
+27. Require CSRF protection for cookie-authenticated operations, explicit CORS origins and same-site deployment where feasible. Future React Native credentials use OS-backed Keychain/Keystore storage.
+28. Use Argon2id, a 12-character minimum, long passphrases, a generous maximum, compromised-password checks, no arbitrary periodic changes and current-password verification for password changes.
+29. Use single-use random short-lived reset tokens, store only hashes, deliver to verified email, and revoke all active sessions after successful reset. Mandatory MFA is deferred, but the architecture remains extensible.
+30. Rate-limit by source IP and normalized account identifier with progressive delays, generic failures and HTTP `429`; do not permanently lock accounts or add Redis. Use PostgreSQL-backed coordination if multiple API instances require it.
+31. Preserve pending offline Worker submissions after session expiry and require reauthentication before synchronization.
+32. Enforce Owner, Admin, Supervisor and Worker access against current server-side organization, outlet, assignment and resource scope on every request; preserve historical Worker-task synchronization after transfers.
 
 ---
 
@@ -952,7 +1068,12 @@ These are not reasons to redesign V3. They are details that must be resolved whi
 
 | Item | Required clarification |
 |---|---|
-| Authentication | Exact session/token and refresh strategy |
+| Authentication API and identity resolution | Exact routes, request/response and error contracts; identifier normalization and uniqueness/collision handling across organizations, including how a collision is disambiguated |
+| Token implementation | JWT signing algorithm, key storage/rotation, concrete issuer/audience values, refresh-token hash choice, and transactional/concurrency handling for rotation and reuse detection |
+| Password implementation | Argon2id parameters, exact maximum length, compromised-password data source/check method, reset-token lifetime and verified-email delivery mechanism |
+| Browser security configuration | Exact production CORS origins, cookie domain/path/`SameSite` attributes and CSRF mechanism |
+| Rate limiting | Thresholds and progressive-delay schedule, normalization rules, PostgreSQL coordination details if multiple instances are used, and behavior if coordination is unavailable |
+| Session event policy | Session handling for security events beyond the approved logout and password-reset revocation rules |
 | Database | Final ERD, columns, constraints and indexes |
 | RLS | Exact tenant context mechanism and pool-safety tests |
 | Image limits | Configurable maximum bytes, dimensions and pixels |
@@ -1007,4 +1128,4 @@ No deviation is accepted without review.
 
 The objective is a reliable, secure, multi-tenant SOP compliance system that handles real restaurant workflows, including offline work, evidence uploads, historical records, task generation and supervisor review.
 
-This document is the consolidated V3 backend specification for review. It becomes the implementation source of truth after the remaining technical specifications are reviewed and approved.
+The authentication and session decisions in §4.1 are approved. This document otherwise remains the consolidated V3 backend specification for review and becomes the implementation source of truth after the remaining technical specifications are reviewed and approved.
