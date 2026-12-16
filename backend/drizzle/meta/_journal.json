@@ -1,0 +1,27 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1797373813151,
+      "tag": "0000_tiny_warhawk",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1797401951029,
+      "tag": "0001_stage1_account_setup",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1797405605464,
+      "tag": "0002_lovely_karnak",
+      "breakpoints": true
+    }
+  ]
+}

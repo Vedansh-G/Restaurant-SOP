@@ -57,20 +57,34 @@ The frontend metric definitions are in `owner-dashboard/utils/compliance.ts`:
 
 The mock calculations demonstrate business rules. Backend analytics must use server-received records and follow the V3 specification.
 
-## Proposed backend (not implemented)
+## Backend foundation and proposed architecture
 
-The consolidated V3 proposal, pending final review, describes a shared REST backend using:
+The D1 backend foundation is in `backend/`. It currently includes:
 
-| Layer | Proposed technology |
+- Fastify with TypeScript and Zod-validated environment configuration.
+- A PostgreSQL connection pool and Drizzle ORM setup.
+- Drizzle tables for authentication identities, credentials, sessions, refresh/reset tokens and rate-limit buckets, plus a minimal organization tenant anchor.
+- Zod request/response contracts and working authentication handlers for login, refresh, logout, current session, password change/reset and account setup.
+- Tenant-scoped outlet, Admin/Supervisor/Worker profile, and assignment-history schema plus authenticated outlet read/create/update/ownership routes.
+- Additive migrations `0000`–`0002` applied and verified on the existing local `restaurant_sop` database; the database was not reset or recreated.
+- Liveness (`/health`) and database-readiness (`/ready`) endpoints.
+- Central error handling, structured logs with sensitive-field redaction and graceful shutdown.
+
+The organization/outlet API slice is not yet integrated into either frontend. People-management workflows, development seeds, SOPs, task generation, Worker submissions, evidence storage, offline API synchronization, Supervisor review and operational analytics remain incomplete.
+
+The broader V3 proposal, still pending final review, describes the target stack:
+
+| Layer | V3 target technology |
 |---|---|
 | Runtime and language | Node.js + TypeScript |
 | HTTP API | Fastify |
+| Validation | Zod |
 | Central database | PostgreSQL |
 | ORM and migrations | Drizzle ORM |
 | Background jobs | pg-boss |
 | Evidence storage | MinIO |
 
-The target is a modular monolith and PostgreSQL is intended to become the central source of truth. **No backend modules, API, database, migrations or backend setup commands exist in this repository yet.** The V3 document distinguishes finalized architecture decisions from proposed implementation details and specifications still requiring approval.
+The target remains a modular monolith, with PostgreSQL as the central source of truth. pg-boss and MinIO are proposed but are not part of the D1 foundation. The V3 document distinguishes approved decisions from proposed implementation details and specifications still requiring review.
 
 ## Repository structure
 
@@ -78,9 +92,23 @@ The target is a modular monolith and PostgreSQL is intended to become the centra
 .
 ├── README.md
 ├── ARCHITECTURE.md
-├── backend_architecture.md       # V3 proposal; backend not implemented
+├── backend_architecture.md       # V3 backend specification and pending decisions
 ├── .gitignore
 ├── .claude/                      # Repository tooling/configuration
+├── backend/                      # D1 foundation and auth schema/contracts; no auth endpoints
+│   ├── src/
+│   │   ├── config/
+│   │   ├── database/
+│   │   ├── middleware/
+│   │   ├── modules/auth/          # Zod auth request/response contracts only
+│   │   ├── modules/health/
+│   │   ├── plugins/
+│   │   └── shared/
+│   ├── tests/
+│   ├── drizzle/                   # Generated auth migration; not applied
+│   ├── drizzle.config.ts
+│   ├── package.json
+│   └── tsconfig.json
 ├── owner-dashboard/
 │   ├── app/                      # Next.js routes
 │   ├── components/
@@ -117,7 +145,28 @@ npm install
 npm run dev
 ```
 
-Both apps define `npm run typecheck`, `npm test` and `npm run build`. The Worker build runs TypeScript and Vite; the Owner Dashboard build runs Next.js. These commands apply to the respective app directory. No backend install or run command is available yet.
+Both frontend apps define `npm run typecheck`, `npm test` and `npm run build`. The Worker build runs TypeScript and Vite; the Owner Dashboard build runs Next.js. These commands apply to the respective app directory.
+
+For the backend, set `DATABASE_URL` in a local `backend/.env` file using `backend/.env.example` as a guide, then run:
+
+```powershell
+cd backend
+npm install
+npm run dev
+```
+
+`/health` is a liveness check; `/ready` checks PostgreSQL connectivity. Backend checks are `npm test`, `npm run typecheck` and `npm run build`. `npm run db:generate` generates migrations from the Drizzle schema; `npm run db:migrate` first checks that `MIGRATION_DATABASE_URL` connects directly as the restricted `restaurant_sop_migrator` role with the expected memberships, ownership and grants, then applies migrations using that URL. It never uses `DATABASE_URL`, and application startup does not run migrations. `DATABASE_URL` is reserved for the non-owner runtime role. Create each dedicated application database first, then run `backend/drizzle/roles.sql` as a PostgreSQL superuser connected to that database. Role creation is an explicit DBA step and roles are cluster-wide; database and schema grants apply to the current database. Configure role passwords through the deployment secret manager. Never give the runtime login membership in `restaurant_sop_migrator`.
+
+The initial auth migration has not been applied. No business-domain schema is included. PostgreSQL integration tests require separate connections for `TEST_DATABASE_URL` (the migrator) and `TEST_RUNTIME_DATABASE_URL` (the runtime role). They may target `restaurant_sop` on `localhost:5432`; migrations and tests run only in a randomly named temporary schema, which is dropped afterward. Alternatively, use `restaurant_sop_test` on an explicit non-5432 port. The migrator must be able to create/drop schemas, and the runtime URL must authenticate as `restaurant_sop_runtime`. Provision the roles first and never point these URLs at a production database. `npm test` does not load `.env`, so set both variables in the shell. Run only the integration test from PowerShell with:
+
+```powershell
+cd backend
+$env:TEST_DATABASE_URL = 'postgresql://restaurant_sop_migrator:<password>@127.0.0.1:5432/restaurant_sop'
+$env:TEST_RUNTIME_DATABASE_URL = 'postgresql://restaurant_sop_runtime:<password>@127.0.0.1:5432/restaurant_sop'
+node --test tests/auth-schema.integration.test.ts
+Remove-Item Env:TEST_DATABASE_URL
+Remove-Item Env:TEST_RUNTIME_DATABASE_URL
+```
 
 ## Current limitations
 

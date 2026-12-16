@@ -1,14 +1,14 @@
 # Restaurant SOP Compliance App — V3 Backend Architecture
 
-**Status:** Consolidated V3 architecture proposal; pending final review. The authentication and session decisions in §4.1 have been approved.
+**Status:** Consolidated V3 architecture proposal; pending final review. The D1 backend foundation is implemented. The authentication and session decisions in §4.1 have been approved.
 **Scope:** Backend implementation, Stage D onward
 **Architecture principle:** Preserve the existing Stage A–C frontend work and business rules. Introduce the backend incrementally, with no unnecessary frontend redesign.
 
-> This document describes the proposed backend, not implemented functionality. The repository currently contains the two frontend applications and their mock services; it has no backend, PostgreSQL database, API or migrations.
+> This document describes the target backend behavior. The repository includes Stage 1 authentication and an initial D2 organization/outlet slice. Migrations `0000`–`0002` have been applied to the existing local `restaurant_sop` database; no deployment database was examined. Current domain tables cover outlets, role profiles and outlet assignment history. The authenticated outlet API is implemented, but the management frontends are not integrated and SOP/task/submission/evidence/review APIs remain unimplemented.
 >
 > **Decision status**
 > - **Approved/finalized decisions:** the authentication and session design in §4.1, the six major blocker solutions (§5), eight technical blocker solutions (§6), and decisions that must not be silently changed (§14).
-> - **Proposed implementation details:** technology stack, modular-monolith modules, conceptual entities, route groups, roadmap and integration approach. Route groups are not endpoint contracts.
+> - **Proposed implementation details:** modular-monolith modules, conceptual entities, route groups, roadmap and integration approach. Route groups are not endpoint contracts. pg-boss and MinIO have not been added to the D1 foundation.
 > - **Pending technical specification:** the items in §15 must be clarified and reviewed before the corresponding implementation begins.
 
 ---
@@ -51,6 +51,7 @@ The consolidated proposal retains the previously discussed modular-monolith stac
 |---|---|---|
 | Backend runtime | Node.js + TypeScript | Backend execution |
 | HTTP framework | Fastify | API routing and request handling |
+| Validation | Zod | Environment configuration and input validation |
 | Database | PostgreSQL | Persistent application data |
 | ORM | Drizzle ORM | Typed database access and migrations |
 | Background jobs | pg-boss | Asynchronous jobs using PostgreSQL |
@@ -148,7 +149,7 @@ The authentication and session decisions below are approved. Authentication rema
 - Maintain one canonical user identity per person, with a server-owned role and account status.
 - Initially, each user belongs to exactly one organization. Multi-organization membership is deferred.
 - Resolve organization context from the authenticated user's stored organization relationship. Do not accept client-supplied organization, user or role values as proof of identity or authorization.
-- Login identifiers must resolve to one canonical user. The exact uniqueness and collision policy for email and Employee ID across organizations remains a technical specification item in §15.
+- Login identifiers are globally unique after trimming whitespace and lowercasing. Uniqueness spans organizations and identifier types (email and Employee ID), so a login identifier resolves to one canonical user.
 
 #### Login
 
@@ -160,7 +161,7 @@ The authentication and session decisions below are approved. Authentication rema
 
 #### Access tokens
 
-Use signed JWT access tokens with a **10-minute expiry**. Required claims:
+Use EdDSA/Ed25519 signed JWT access tokens with a **10-minute expiry**. Required claims:
 
 | Claim | Meaning |
 |---|---|
@@ -177,8 +178,13 @@ Outlet permissions must not be authoritative token claims. Each request must val
 #### Refresh tokens and sessions
 
 - Generate cryptographically random, opaque refresh tokens and store only their hashes in PostgreSQL.
+- Generate 32 random bytes and encode as unpadded base64url. Store the lowercase hexadecimal SHA-256 digest only.
 - Rotate the refresh token on every successful refresh.
 - Detect reuse of a rotated token and revoke the affected token family.
+- Perform rotation transactionally. A refresh-token family belongs to one per-device session.
+- Link each rotated token record to its predecessor within the same organization, user, session and family. Retain the full chain through the session's absolute expiry so replay can be detected; cleanup must not remove a predecessor while descendants remain.
+- The initial migration installs PostgreSQL triggers that freeze refresh-token identity, lineage and digest columns; make consumed/revoked transitions irreversible; reject token-history deletion before session absolute expiry; and reject `TRUNCATE` while any protected history remains. Session absolute expiry is immutable after creation. Expired chains may be deleted leaf-first, as required by the predecessor foreign key.
+- These guards are enabled ALWAYS, including in replication-role sessions. The runtime connects as `restaurant_sop_runtime`, inherits DML-only grants from `restaurant_sop_app`, and must not own tables, have DDL/trigger/`TRUNCATE` privileges, or be able to assume `restaurant_sop_migrator`. Use `MIGRATION_DATABASE_URL` only for migrations; provision the roles with [roles.sql](backend/drizzle/roles.sql). Keep migration-owner credentials separate from runtime secrets.
 - Maintain separate sessions per device.
 - Enforce these approved expiry limits:
 
@@ -202,13 +208,15 @@ Outlet permissions must not be authoritative token claims. Each request must val
 #### Password management
 
 - Hash passwords with Argon2id; never store or log plaintext passwords.
+- Initial Argon2id parameters are `m=19456 KiB, t=2, p=1`. Keep them configurable and benchmark on the target deployment before release.
 - Require at least 12 characters, allow long passphrases and a generous maximum length, do not require arbitrary periodic password changes, and check passwords against commonly compromised passwords.
 - Password changes require verification of the current password.
 - Password reset uses a single-use, cryptographically random, short-lived token delivered to a verified email address. Store only its hash.
+- Generate reset tokens using the same 32-byte base64url format and store only their lowercase hexadecimal SHA-256 digests. Claim a reset token with one conditional database update that succeeds only while it is unconsumed, unrevoked and unexpired; perform that claim, password update and session revocation in one transaction.
 - Revoke all active sessions after a successful password reset.
 - Mandatory MFA is deferred; the architecture should remain extensible to it.
 
-Exact Argon2id parameters, the maximum password length, compromised-password checking method, reset-token lifetime and email delivery configuration remain technical specifications in §15.
+The exact maximum password length, compromised-password checking method, reset-token lifetime and email delivery configuration remain technical specifications in §15.
 
 #### Authorization and tenant isolation
 
@@ -224,13 +232,57 @@ Exact Argon2id parameters, the maximum password length, compromised-password che
 #### Rate limiting and security events
 
 - Rate-limit by source IP and normalized account identifier.
+- Store only lowercase hexadecimal HMAC-SHA-256 digests of the normalized identifier or source IP in rate-limit buckets; never store the raw subjects. The HMAC key must contain at least 32 bytes and be supplied by deployment configuration or a secret manager.
 - Use progressive delays rather than permanent account lockouts. Return generic authentication failures and HTTP `429` when rate limited.
+- Account deactivation immediately revokes all active sessions.
 - Never log passwords, access or refresh tokens, reset secrets or other authentication secrets.
 - If multiple API instances require shared rate-limit coordination, use PostgreSQL-backed state. Do not add Redis.
 
 #### Authentication tests
 
 Cover valid and invalid login for each role and identifier type; inactive-account denial and generic errors; current-role and current-scope authorization; cross-organization and cross-outlet attempts; password change and reset; reset-triggered session revocation; session expiry and logout; refresh rotation, replay detection and family revocation; separate device sessions; rate limiting and `429`; CSRF/CORS configuration; and offline Worker submissions surviving expiry and requiring reauthentication before synchronization.
+
+#### Authentication API contract layer
+
+The following paths and JSON shapes are the authentication API contract baseline, implemented as Zod schemas in [auth.schemas.ts](backend/src/modules/auth/auth.schemas.ts). The corresponding authentication route handlers and behavior are implemented in the backend.
+
+| Method and path | Request | Success response | Authentication and cookie behavior |
+|---|---|---|---|
+| `POST /api/v1/auth/worker/login` | `{ "identifier": "EMP-1001 or email", "password": "..." }` | `200`, the access-token response below | No client-supplied role or organization. Sets the opaque refresh token as a cookie; access token is returned in JSON. |
+| `POST /api/v1/auth/management/login` | `{ "email": "owner@example.com", "password": "..." }` | `200`, the access-token response below | Owner, Admin and Supervisor only, determined from the stored user. Sets the refresh cookie; access token is returned in JSON. |
+| `POST /api/v1/auth/refresh` | No JSON body | `200`, the access-token response below | Requires refresh cookie and CSRF header; rotates the cookie/token transactionally. |
+| `POST /api/v1/auth/logout` | No JSON body | `200`, `{ "success": true }` | Requires refresh cookie and CSRF header; revokes the associated current session and clears the cookie. |
+| `GET /api/v1/auth/me` | No JSON body | `200`, current-user/session response below | Requires `Authorization: Bearer <access-token>`. |
+| `POST /api/v1/auth/password/change` | `{ "currentPassword": "...", "newPassword": "..." }` | `200`, `{ "success": true }` | Requires bearer access token and current-password verification. |
+| `POST /api/v1/auth/password/reset/request` | `{ "email": "owner@example.com" }` | `202`, `{ "accepted": true }` | Public; response does not disclose whether the account exists or is eligible. |
+| `POST /api/v1/auth/password/reset/complete` | `{ "token": "...", "newPassword": "..." }` | `200`, `{ "success": true }` | Public; consumes a single-use token and revokes all active sessions after success. |
+
+The login and refresh JSON success response is:
+
+```json
+{
+  "accessToken": "<signed JWT>",
+  "tokenType": "Bearer",
+  "expiresIn": 600,
+  "user": {
+    "id": "<user UUID>",
+    "displayName": "<display name>",
+    "role": "OWNER | ADMIN | SUPERVISOR | WORKER"
+  },
+  "session": {
+    "id": "<session UUID>",
+    "clientType": "MANAGEMENT | WORKER",
+    "idleExpiresAt": "<ISO 8601 timestamp>",
+    "absoluteExpiresAt": "<ISO 8601 timestamp>"
+  }
+}
+```
+
+`GET /api/v1/auth/me` returns the `user` and `session` objects without an access token. Login identifiers are trimmed and lowercased before lookup. Login passwords are not trimmed. New-password request schemas enforce the approved 12-character minimum and preserve passphrase whitespace; an upper length limit remains unresolved and is not silently imposed here.
+
+Authentication errors use the existing envelope `{ "error": { "code": "...", "message": "..." }, "requestId": "..." }`. Invalid credentials and inactive accounts return the same `401` code/message. Rate limiting returns `429`; request validation returns `400`. Cookie-authenticated operations require a CSRF header (contract name: `X-CSRF-Token`) and origin validation. Do not return refresh tokens in JSON or persist access tokens in browser storage.
+
+Refresh cookies must be `Secure` and `HttpOnly`. Cookie name, domain, path, `SameSite` value, production CORS allowlist, and the CSRF token mechanism remain deployment/security configuration decisions. Credentialed CORS must use explicit origins, never `*`; same-site deployment is preferred where feasible. These values are intentionally not configured in this contract-only phase.
 
 ### 4.2 Organization management
 
@@ -679,17 +731,18 @@ No endpoint should be implemented without understanding its business rules and d
 
 # 7. Core data model – conceptual entities
 
-The following is the conceptual data model. It is not yet the final SQL schema.
+The domain model below remains conceptual. The authentication entities have now been mapped to Drizzle tables and an initial migration has been generated; it has not been applied.
 
 | Entity | Purpose |
 |---|---|
 | organizations | Tenant/company records |
 | users | Login identities and roles |
-| User password credential data | Argon2id password hash associated with a canonical user; whether this is embedded in `users` or separately stored is a schema decision |
-| Authentication session records | Per-device sessions, session expiry and revocation state |
-| Refresh-token records | Hashes of opaque refresh tokens and rotation/reuse state associated with a session |
-| Password-reset token records | Hashed, single-use, short-lived reset tokens |
-| Rate-limit coordination state | PostgreSQL-backed coordination only if required for multiple API instances |
+| `user_login_identifiers` | Globally unique normalized email and Employee ID values linked to a canonical user |
+| `password_credentials` | Argon2id password hash associated with a canonical user |
+| `auth_sessions` | Per-device sessions, client type, expiry and revocation state |
+| `refresh_token_records` | SHA-256 hashes of opaque refresh tokens, family membership, rotation and replay state |
+| `password_reset_tokens` | Hashed, single-use, short-lived reset tokens |
+| `auth_rate_limit_buckets` | PostgreSQL coordination buckets keyed by HMAC-SHA-256 digests of source IP and normalized identifier |
 | outlets | Restaurant locations and timezones |
 | admin_outlet_assignments | Exclusive Admin-to-outlet ownership |
 | workers | Worker profiles |
@@ -710,7 +763,9 @@ The following is the conceptual data model. It is not yet the final SQL schema.
 | idempotency_records | Request identity and retry handling, if separate from submissions |
 | background_job_metadata | Application-level job tracking where required |
 
-Each canonical user belongs to exactly one organization initially. Multi-organization membership is deferred. The exact relational representation of that membership, and whether the conceptual authentication records above are separate tables or fields/records in other tables, must be determined during schema design; this table is not a migration plan.
+Each canonical user belongs to exactly one organization initially. Multi-organization membership is deferred. The backend schema includes a minimal `organizations` table as the tenant anchor required by auth foreign keys; it is not an organization-management implementation. Every auth record linked to a user carries tenant context and uses tenant-aware foreign keys. Login identifier uniqueness is global across organizations and identifier types after trimming and lowercasing. The database trim check covers ECMAScript whitespace, to match the Zod normalization behavior.
+
+The authentication schema uses UUID primary keys, timestamptz fields, unique token hashes, and constraints for normalized identifiers, one active refresh token per unique session family, and expiry bounds for Management (12-hour idle / 7-day absolute) and Worker (7-day idle / 30-day absolute) sessions. SHA-256 token digests and HMAC-SHA-256 rate-limit digests are format-checked; raw refresh/reset tokens, IP addresses and account identifiers are not stored in their respective records. A same-tenant/session/family predecessor foreign key retains refresh-token replay history. Migration-defined trigger functions, trigger enablement and role grants are custom SQL not represented by the Drizzle schema snapshot; preserve and integration-test these statements when regenerating migrations. No outlet, worker, SOP, task, submission or other business-domain table is included in this migration.
 
 ### Important data integrity principles
 
@@ -721,7 +776,7 @@ Each canonical user belongs to exactly one organization initially. Multi-organiz
 - Database migrations must be version-controlled.
 - Avoid storing the same authoritative business fact in multiple unrelated places.
 
-The exact table definitions, indexes, constraints and deletion policies must be designed before migrations are created.
+The final business-domain ERD, its indexes, constraints and deletion policies must be designed before domain migrations are created. The generated authentication migration must be reviewed and validated against a disposable test database before it is applied to a real environment.
 
 ---
 
@@ -747,7 +802,7 @@ A possible route organization is:
 /api/v1/analytics
 ```
 
-These are proposed route groups, not finalized endpoint contracts.
+The authentication endpoints are implemented. Initial authenticated outlet routes are also implemented; other route groups remain proposed and their endpoint contracts are not finalized.
 
 ### API response consistency
 
@@ -1048,17 +1103,18 @@ The following are approved authentication/session decisions or finalized V3 deci
 19. Evaluate RLS with connection-pooling safety.
 20. Defer AI photo relevance until after core backend delivery.
 21. Use one canonical user identity with exactly one organization per user initially; defer multi-organization membership.
-22. Use Worker Employee ID or email login and management email login; the backend determines role and account status and returns generic authentication failures.
-23. Use ten-minute JWT access tokens with `sub`, `sid`, `iss`, `aud`, `iat`, `exp` and `jti`; outlet permissions are never authoritative token claims.
-24. Use cryptographically random opaque refresh tokens, store only hashes in PostgreSQL, rotate on every refresh, detect reuse and revoke the affected token family.
+22. Use globally unique login identifiers after trimming and lowercasing across organizations and identifier types. Workers use Employee ID or email; management users use email.
+23. Use EdDSA/Ed25519 ten-minute JWT access tokens with `sub`, `sid`, `iss`, `aud`, `iat`, `exp` and `jti`; outlet permissions are never authoritative token claims.
+24. Use cryptographically random opaque refresh tokens, store SHA-256 hashes only in PostgreSQL, rotate transactionally on every refresh, detect reuse and revoke the affected token family.
 25. Maintain per-device sessions with 12-hour idle / 7-day absolute Management expiry and 7-day idle / 30-day absolute Worker expiry. Logout revokes the current session.
 26. Keep browser access tokens in memory and refresh tokens in `Secure`, `HttpOnly` cookies; never store authentication tokens in `localStorage`. Keep offline outbox data separate from credentials.
 27. Require CSRF protection for cookie-authenticated operations, explicit CORS origins and same-site deployment where feasible. Future React Native credentials use OS-backed Keychain/Keystore storage.
-28. Use Argon2id, a 12-character minimum, long passphrases, a generous maximum, compromised-password checks, no arbitrary periodic changes and current-password verification for password changes.
+28. Use Argon2id with initial `m=19456 KiB, t=2, p=1` parameters (configurable and benchmarked), a 12-character minimum, long passphrases, a generous maximum, compromised-password checks, no arbitrary periodic changes and current-password verification for password changes.
 29. Use single-use random short-lived reset tokens, store only hashes, deliver to verified email, and revoke all active sessions after successful reset. Mandatory MFA is deferred, but the architecture remains extensible.
 30. Rate-limit by source IP and normalized account identifier with progressive delays, generic failures and HTTP `429`; do not permanently lock accounts or add Redis. Use PostgreSQL-backed coordination if multiple API instances require it.
-31. Preserve pending offline Worker submissions after session expiry and require reauthentication before synchronization.
-32. Enforce Owner, Admin, Supervisor and Worker access against current server-side organization, outlet, assignment and resource scope on every request; preserve historical Worker-task synchronization after transfers.
+31. Account deactivation and successful password reset revoke all active sessions.
+32. Preserve pending offline Worker submissions after session expiry and require reauthentication before synchronization.
+33. Enforce Owner, Admin, Supervisor and Worker access against current server-side organization, outlet, assignment and resource scope on every request; preserve historical Worker-task synchronization after transfers.
 
 ---
 
@@ -1068,18 +1124,18 @@ These are not reasons to redesign V3. They are details that must be resolved whi
 
 | Item | Required clarification |
 |---|---|
-| Authentication API and identity resolution | Exact routes, request/response and error contracts; identifier normalization and uniqueness/collision handling across organizations, including how a collision is disambiguated |
-| Token implementation | JWT signing algorithm, key storage/rotation, concrete issuer/audience values, refresh-token hash choice, and transactional/concurrency handling for rotation and reuse detection |
-| Password implementation | Argon2id parameters, exact maximum length, compromised-password data source/check method, reset-token lifetime and verified-email delivery mechanism |
-| Browser security configuration | Exact production CORS origins, cookie domain/path/`SameSite` attributes and CSRF mechanism |
-| Rate limiting | Thresholds and progressive-delay schedule, normalization rules, PostgreSQL coordination details if multiple instances are used, and behavior if coordination is unavailable |
-| Session event policy | Session handling for security events beyond the approved logout and password-reset revocation rules |
-| Database | Final ERD, columns, constraints and indexes |
+| Authentication API and identity resolution | Authentication handlers are implemented. Frontend adapters still need to connect to the API. |
+| Token implementation | Private-key storage/rotation and concrete issuer/audience values; consumed-token retention policy and cleanup operation; verify transactional/concurrency behavior under deployment conditions |
+| Password implementation | Exact maximum length, compromised-password data source/check method, reset-token lifetime, and verified-email delivery mechanism |
+| Browser security configuration | Exact production CORS origins, cookie name/domain/path/`SameSite` attributes, CSRF token mechanism and trusted-proxy configuration |
+| Rate limiting | Thresholds and progressive-delay schedule, HMAC key provisioning/rotation, PostgreSQL coordination details if multiple instances are used, and behavior if coordination is unavailable |
+| Session event policy | Definition of activity for idle expiry, session behavior for security events beyond approved logout, account-deactivation and password-reset revocation rules |
+| Database | Generated auth schema/migration is the initial auth baseline, not applied. Run trigger/privilege integration tests in a disposable PostgreSQL database; confirm the target PostgreSQL version supports `gen_random_uuid()` and review logical-replication behavior; the complete business-domain ERD remains open. |
 | RLS | Exact tenant context mechanism and pool-safety tests |
 | Image limits | Configurable maximum bytes, dimensions and pixels |
 | Upload lifecycle | Exact registry states, lease rules and failure recovery |
 | Idempotency | Exact canonical payload fields and retention policy |
-| API contracts | Full request/response schemas and endpoint permissions |
+| API contracts | Auth request/response shapes are specified; domain API request/response schemas and endpoint permissions remain open |
 | Time rules | Exact deadline and service-date boundary semantics |
 | Deployment | Production hosting, backups, secrets and storage configuration |
 | Frontend integration | Exact mapping of existing mock services to API adapters |

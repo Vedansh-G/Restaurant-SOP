@@ -19,7 +19,7 @@ interface SyncValue {
 const SyncContext = createContext<SyncValue | null>(null);
 
 export function SyncProvider({ children }: { children: ReactNode }) {
-  const { checklists, ready } = useChecklists();
+  const { ready } = useChecklists();
   const [isOnline, setIsOnline] = useState(connectivity.isOnline());
   const [simulatedOffline, setSim] = useState(connectivity.isSimulatedOffline());
   const [syncError, setSyncError] = useState<string | null>(null);
@@ -51,10 +51,7 @@ export function SyncProvider({ children }: { children: ReactNode }) {
   }, [ready]);
 
   // Any newly captured (LOCAL) submission triggers a mock upload attempt.
-  const unsynced = useMemo(
-    () => checklists.flatMap((c) => c.tasks.flatMap((t) => t.submissions.filter((s) => s.syncState !== 'SYNCED'))),
-    [checklists],
-  );
+  const unsynced = checklistService.unsynced();
   const hasLocal = unsynced.some((s) => s.syncState === 'LOCAL');
   useEffect(() => {
     if (ready && hasLocal) void engine.flush();

@@ -5,7 +5,7 @@
 > - Stage C1 reports, activity and CSV exports, and Stage C2 Owner/Admin profiles are implemented. The current gaps and placeholders are listed in §14.
 > - Sections tagged **[v1]** describe the original frontend baseline; **[v2]** identifies the approved architecture and is not, by itself, an implementation-status marker.
 >
-> **Backend status:** The V3 backend below is a consolidated proposal pending final review. No backend, database, migrations, real authentication or API has been implemented.
+> **Backend status (16 Dec 2026):** The Stage 1 authentication routes and PostgreSQL auth foundation are implemented. Additive migrations `0000`–`0002` are applied to the existing local `restaurant_sop` database. The D2 foundation now includes tenant-scoped outlet, role-profile and assignment-history tables plus authenticated outlet APIs. The operational domain is still incomplete: there is no frontend API integration, development seed, SOP/task/submission/evidence/review API, or server-backed analytics.
 > - Frontend rules currently run against app-local mock data and services; these simulations are not a security boundary.
 > - This document retains detailed frontend routes, mock models and business rules. See [backend_architecture.md](backend_architecture.md) for the full backend design and pending specifications.
 
@@ -28,7 +28,7 @@ flowchart TB
   JOBS --> DB
 ```
 
-**Proposed stack:** Node.js + TypeScript, Fastify, PostgreSQL, Drizzle ORM, pg-boss, MinIO and REST. These technologies and backend modules are proposed, not installed or implemented in this repository. The detailed responsibilities and specifications are in [backend_architecture.md](backend_architecture.md).
+**Proposed stack:** Node.js + TypeScript, Fastify, PostgreSQL, Drizzle ORM, Zod, pg-boss, MinIO and REST. Implemented backend modules currently include authentication and the initial organization/outlet API. pg-boss and MinIO are not installed; task scheduling and evidence storage remain unimplemented. Detailed responsibilities and specifications are in [backend_architecture.md](backend_architecture.md).
 
 ### Principal data flows
 
@@ -491,7 +491,7 @@ Everything below lives in `data/` and is labelled as mock.
 
 ## 12. Backend integration direction
 
-The backend is not implemented. Earlier endpoint sketches are not approved API contracts; V3 replaces them with proposed `/api/v1` route groups and requires a complete route-to-service contract before implementation. Request/response schemas, permissions, transaction boundaries and error codes remain subject to the specification process in [backend_architecture.md](backend_architecture.md) and its pending-items section.
+The backend has working authentication handlers and initial authenticated outlet routes. The outlet API enforces current organization and assignment scope; the remaining management, SOP, task, submission and review screens still use the separate frontend mock stores and are not yet integrated with PostgreSQL.
 
 The target backend will provide server-side authorization, tenant-scoped persistence, task generation, submission/evidence handling, synchronization, Supervisor review and analytics. The current Worker App and Owner Dashboard still use separate mock stores and have no shared authorized assignment or operational-data API.
 

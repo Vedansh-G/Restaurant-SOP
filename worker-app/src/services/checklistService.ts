@@ -35,12 +35,12 @@ type Listener = (checklists: DailyChecklist[]) => void;
 
 const storageKey = (workerId: string) => `checklists:${workerId}`;
 
-let current: { workerId: string; checklists: DailyChecklist[] } | null = null;
+let current: { workerId: string; outletId: string; checklists: DailyChecklist[] } | null = null;
 const listeners = new Set<Listener>();
 
 function emit() {
   if (!current) return;
-  const snapshot = current.checklists;
+  const snapshot = current.checklists.filter((checklist) => checklist.outletId === current?.outletId);
   listeners.forEach((l) => l(snapshot));
 }
 
@@ -198,18 +198,25 @@ function mapSubmissions(fn: (s: Submission) => Submission): void {
 export const checklistService = {
   /** Load (or create) checklists for the signed-in worker. Includes recent history. */
   async load(worker: Worker, outlet: Outlet): Promise<DailyChecklist[]> {
-    // Only this Worker's own checklists at their own outlet (e.g. after an outlet transfer).
-    const saved = ((await storage.getJSON<DailyChecklist[]>(storageKey(worker.id))) ?? []).filter((c) => ownsChecklist(worker, c));
+    // Keep this Worker's prior-outlet records locally so queued work survives transfers.
+    const saved = ((await storage.getJSON<DailyChecklist[]>(storageKey(worker.id))) ?? [])
+      .filter((checklist) => checklist.workerId === worker.id);
+    const currentOutlet = saved.filter((checklist) => ownsChecklist(worker, checklist));
+    const priorOutlets = saved.filter((checklist) => checklist.outletId !== outlet.id);
     // Anything that was mid-upload when the app closed goes back in the queue.
-    current = { workerId: worker.id, checklists: generateMissing(worker, outlet, saved) };
+    current = {
+      workerId: worker.id,
+      outletId: outlet.id,
+      checklists: [...priorOutlets, ...generateMissing(worker, outlet, currentOutlet)],
+    };
     mapSubmissions((s) => (s.syncState === 'UPLOADING' ? { ...s, syncState: 'QUEUED' } : s));
     await persist();
     emit();
-    return current.checklists;
+    return current.checklists.filter((checklist) => checklist.outletId === outlet.id);
   },
 
   getSnapshot(): DailyChecklist[] {
-    return current?.checklists ?? [];
+    return current?.checklists.filter((checklist) => checklist.outletId === current?.outletId) ?? [];
   },
 
   subscribe(listener: Listener): () => void {
